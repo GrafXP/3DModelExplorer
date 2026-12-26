@@ -7,7 +7,7 @@ All notable changes to 3D Model Explorer are documented here. The project follow
 ### Changed
 
 - The interface was rebuilt on a plain Win32 window, Direct3D 11 and Dear ImGui, compiled ahead of time to native code. The window appears in well under 100 ms and the library and first model in about half a second (previously more than a second for an empty window); an idle window uses no CPU.
-- The release is one native executable with four native libraries, a 7 MB download instead of 94 MB.
+- The release is one native executable with four native libraries and the STEP converter, a 12 MB download instead of 94 MB.
 - The selection decides what is shown: every selected model gets a pane, arranged automatically (up to sixteen). There is no layout to choose.
 - Panels dock and can be rearranged; the window, panels and view settings are remembered between runs.
 - Appearance, bounding box, build plate and the cutting plane apply to every pane. The cutting plane is placed relative to each model's centre, so it takes the same section through each.
@@ -15,6 +15,9 @@ All notable changes to 3D Model Explorer are documented here. The project follow
 
 ### Added
 
+- STEP files (`.step`, `.stp`), read with OpenCASCADE in a separate converter program, so a damaged file cannot take the application down. Bodies are repaired in parallel, and the converted model is kept on disk: only the first opening takes time.
+- G-code files (`.gcode`, `.gco`) as coloured lines, with a layer slider, a single-layer view and a filter by line type. A print of two million lines is drawn from 36 MB of data. Overlay, cutting plane, picking, thumbnails and the build plate, placed where the printer has it, work on prints as well.
+- After an update that opens more file types, library folders are scanned again by themselves.
 - Linked rotation, pan, zoom and picked pivots across all panes, with optional bounding-box centre alignment.
 - Overlay mode: every shown model in one pane, in its own colour, with per-model opacity and order-independent transparency.
 - Deviation mode: every model coloured by its sampled surface distance from the active model, with adjustable tolerance; with two models, both directions are shown. Changing the tolerance recolours without recomputing.

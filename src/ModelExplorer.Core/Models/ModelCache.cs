@@ -237,7 +237,7 @@ public sealed class ModelCache : IDisposable
                 var parseTime = stopwatch.Elapsed;
                 token.ThrowIfCancellationRequested();
                 stopwatch.Restart();
-                var prepared = parsed.TriangleCount > 0 ? _prepare?.Invoke(parsed, token) : null;
+                var prepared = !parsed.IsEmpty ? _prepare?.Invoke(parsed, token) : null;
                 return (parsed, prepared, parseTime, stopwatch.Elapsed);
             }, token);
         }

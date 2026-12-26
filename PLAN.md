@@ -194,7 +194,17 @@ Settings (roots, thumbnail size, cache location), keyboard shortcuts, remembered
 
 STEP support (`Ab4d.OpenCascade` for OCCT tessellation — needs ~200 MB of native OCCT binaries and a license file, which is exactly why it's not in the MVP), tags and collections, duplicate detection via content hash, measurement tools, cross-section, print-time estimate, G-code preview, OBJ/PLY.
 
-## Future research: STEP and other CAD formats
+## Research: STEP and other CAD formats
+
+> **Outcome (December 2026):** STEP is in, by the "likely direction" below, with one change: OpenCASCADE sits in a program of its own (`native/stepmesh`) instead of a DLL. A crash in it is then a message instead of the end of the viewer, cancelling is ending a process, and the converted mesh has to be a file for the cache anyway. G-code is in as well, natively in `ModelExplorer.Geometry/Gcode`.
+>
+> The open questions, answered on 228 distinct files (224 convert; the other four contain no geometry):
+>
+> - *Where the time goes.* Neither parsing nor meshing: it is OpenCASCADE repairing the shapes as it reads them, one body after the other. Skipping the repair leaves faces blank (1,697 of 14,340 in one file). Doing it for all bodies in parallel gives the same faces and is about three times as fast on files with many bodies.
+> - *Compared with F3D.* `Gear Test.step` 2.5 s instead of 6.9 s, `Assembly Multi v6.step` 6.1 s instead of 27.6 s.
+> - *Size.* `stepmesh.exe` is 12 MB, OpenCASCADE linked in.
+>
+> The notes below are kept as they were written.
 
 A first look at [F3D](https://github.com/f3d-app/f3d) (BSD-3-Clause, v4.0.0 released 2026-10-20) as a source of STEP support. It was stopped early to focus on the ImGui UI. These are the findings so far:
 

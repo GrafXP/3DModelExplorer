@@ -114,4 +114,52 @@ public class ModelLibraryTests
         Assert.Equal(string.Empty, second.ScanStatus);
         Assert.True(Assert.Single(second.FolderTree).IsExpanded);
     });
+
+    [Fact]
+    public void AVersionThatOpensMoreFileTypesFindsThemByItself() => UiThread.Run(async () =>
+    {
+        using var data = new TempDirectory();
+        using var models = new TempDirectory();
+        IndexingFixtures.CreateSampleTree(models.Path);
+        IndexingFixtures.CreateFile(models.Path, "part.step", 500);
+        var index = Path.Combine(data.Path, "index.db");
+        using (var old = new ModelLibrary(IndexingFixtures.Extensions, index))
+        {
+            await old.InitializeAsync();
+            await old.AddRootsAsync([models.Path]);
+            Assert.Equal(IndexingFixtures.SampleModelCount, old.TotalModelCount);
+        }
+
+        string[] more = [".step", .. IndexingFixtures.Extensions];
+        using (var updated = new ModelLibrary(more, index))
+        {
+            await updated.InitializeAsync();
+            Assert.Equal(IndexingFixtures.SampleModelCount + 1, updated.TotalModelCount);
+        }
+
+        // Once is enough.
+        IndexingFixtures.CreateFile(models.Path, "later.step", 600);
+        using var again = new ModelLibrary(more, index);
+        await again.InitializeAsync();
+        Assert.Equal(IndexingFixtures.SampleModelCount + 1, again.TotalModelCount);
+        Assert.Equal(string.Empty, again.ScanStatus);
+    });
+
+    [Fact]
+    public void AFolderThatCannotBeReachedKeepsWhatIsKnownAboutIt() => UiThread.Run(async () =>
+    {
+        using var data = new TempDirectory();
+        var index = Path.Combine(data.Path, "index.db");
+        using (var models = new TempDirectory())
+        {
+            IndexingFixtures.CreateSampleTree(models.Path);
+            using var old = new ModelLibrary(IndexingFixtures.Extensions, index);
+            await old.InitializeAsync();
+            await old.AddRootsAsync([models.Path]);
+        }
+
+        using var updated = new ModelLibrary([".step", .. IndexingFixtures.Extensions], index);
+        await updated.InitializeAsync();
+        Assert.Equal(IndexingFixtures.SampleModelCount, updated.TotalModelCount);
+    });
 }

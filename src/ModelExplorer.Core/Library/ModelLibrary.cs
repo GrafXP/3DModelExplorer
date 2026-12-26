@@ -154,8 +154,9 @@ public sealed class ModelLibrary : IDisposable
     }
 
     /// <summary>
-    /// Opens the index and loads whatever the last session left behind. Nothing is
-    /// rescanned on startup: reopening has to show the full list immediately.
+    /// Opens the index and shows whatever the last session left behind, at once and
+    /// without a scan. Only when this version opens file types the last scan did not
+    /// look for are the folders scanned again, with the old list already on screen.
     /// </summary>
     public async Task InitializeAsync()
     {
@@ -167,6 +168,7 @@ public sealed class ModelLibrary : IDisposable
             await ReloadAsync();
             IsReady = true;
             ScanStatus = HasRoots ? string.Empty : "Add a folder to build your library";
+            await ScanAsync(await _index.GetOutdatedRootsAsync());
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
         {

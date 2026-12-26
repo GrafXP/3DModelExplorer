@@ -21,7 +21,7 @@ public sealed class Settings
     public int WindowX, WindowY, WindowWidth, WindowHeight;
     public bool Maximized;
 
-    public bool ShowLibrary = true, ShowModels = true;
+    public bool ShowLibrary = true, ShowModels = true, ShowLayers = true;
     public bool GridView = true;
     public int ThumbnailSize = 144;
     public int Sort;
@@ -94,6 +94,7 @@ public sealed class Settings
                 writer.WriteBoolean(nameof(Maximized), Maximized);
                 writer.WriteBoolean(nameof(ShowLibrary), ShowLibrary);
                 writer.WriteBoolean(nameof(ShowModels), ShowModels);
+                writer.WriteBoolean(nameof(ShowLayers), ShowLayers);
                 writer.WriteBoolean(nameof(GridView), GridView);
                 writer.WriteNumber(nameof(ThumbnailSize), ThumbnailSize);
                 writer.WriteNumber(nameof(Sort), Sort);
@@ -140,6 +141,7 @@ public sealed class Settings
             case nameof(Maximized): Maximized = Bool(ref reader, Maximized); break;
             case nameof(ShowLibrary): ShowLibrary = Bool(ref reader, ShowLibrary); break;
             case nameof(ShowModels): ShowModels = Bool(ref reader, ShowModels); break;
+            case nameof(ShowLayers): ShowLayers = Bool(ref reader, ShowLayers); break;
             case nameof(GridView): GridView = Bool(ref reader, GridView); break;
             case nameof(ThumbnailSize): ThumbnailSize = Int(ref reader, ThumbnailSize); break;
             case nameof(Sort): Sort = Int(ref reader, Sort); break;

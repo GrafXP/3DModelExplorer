@@ -5,6 +5,7 @@ using ModelExplorer.App.Render;
 using ModelExplorer.Core.Models;
 using ModelExplorer.Core.Viewing;
 using ModelExplorer.Geometry;
+using ModelExplorer.Geometry.Gcode;
 using Windows.Win32;
 
 namespace ModelExplorer.App;
@@ -82,7 +83,7 @@ internal sealed unsafe partial class MainWindow
                 continue;
             }
 
-            if (_workspace.Shown(p) is not { IsLoaded: true, Gpu: GpuMesh gpuMesh, Mesh: { } mesh } model)
+            if (_workspace.Shown(p) is not { IsLoaded: true, Gpu: { } gpuModel, Mesh: { } mesh } model)
             {
                 continue;
             }
@@ -91,13 +92,19 @@ internal sealed unsafe partial class MainWindow
             var cut = _workspace.CutResult(p);
             var deviation = _workspace.Deviation(p);
             var drawnBounds = DrawnBounds(model, cut);
-            renderer.BeginPane(_panes[p], camera, appearance, SceneBoundsWithPlate(drawnBounds));
+            var plateCenter = _workspace.PlateCenter(model, drawnBounds);
+            renderer.BeginPane(_panes[p], camera, appearance, SceneBounds(FullBounds(model, drawnBounds), plateCenter));
 
-            if (deviation is not null || cut is not { Gpu: GpuMesh })
+            if (gpuModel is GpuToolpath toolpath)
+            {
+                renderer.DrawToolpath(toolpath, _workspace.ToolpathView, offset, appearance,
+                    clip: _workspace.CutEnabled ? _workspace.CutPlane(model) : null);
+            }
+            else if (deviation is not null || cut is not { Gpu: GpuMesh })
             {
                 // The deviation colours belong to the original triangles, so a cut
                 // model in the deviation view keeps the clipped original.
-                renderer.DrawModel(gpuMesh, offset, appearance,
+                renderer.DrawModel((GpuMesh)gpuModel, offset, appearance,
                     clip: _workspace.CutEnabled ? _workspace.CutPlane(model) : null,
                     distances: deviation?.Gpu as GpuDistances,
                     tolerance: _workspace.Tolerance,
@@ -110,7 +117,7 @@ internal sealed unsafe partial class MainWindow
 
             if (_workspace.ShowBuildPlate)
             {
-                renderer.DrawPlate(_workspace.Plate, drawnBounds, _workspace.Plate.Fits(drawnBounds.Size));
+                renderer.DrawPlate(_workspace.Plate, plateCenter, _workspace.Plate.Fits(drawnBounds.Size));
             }
 
             if (_workspace.ShowBoundingBox)
@@ -129,23 +136,28 @@ internal sealed unsafe partial class MainWindow
     {
         var draws = new List<ModelDraw>();
         var bounds = BoundingBox.Empty;
+        var full = BoundingBox.Empty;
+        LoadedModel? first = null;
         foreach (var (index, model) in _workspace.LoadedModels())
         {
-            if (model.Gpu is GpuMesh mesh)
+            if (model.Gpu is { } gpuModel)
             {
-                draws.Add(new ModelDraw(mesh, _workspace.Offset(model), Workspace.OverlayColor(index), _workspace.Opacity[index],
+                draws.Add(new ModelDraw(gpuModel, _workspace.Offset(model), Workspace.OverlayColor(index), _workspace.Opacity[index],
                     _workspace.CutEnabled ? _workspace.CutPlane(model) : null));
                 bounds = bounds.Union(_workspace.Bounds(model));
+                full = full.Union(FullBounds(model, _workspace.Bounds(model)));
+                first ??= model;
             }
         }
 
-        renderer.BeginPane(pane, camera, appearance, SceneBoundsWithPlate(bounds));
+        var plateCenter = first is null ? default : _workspace.PlateCenter(first, bounds);
+        renderer.BeginPane(pane, camera, appearance, SceneBounds(full, plateCenter));
         if (_workspace.ShowBuildPlate && !bounds.IsEmpty)
         {
-            renderer.DrawPlate(_workspace.Plate, bounds, _workspace.Plate.Fits(bounds.Size));
+            renderer.DrawPlate(_workspace.Plate, plateCenter, _workspace.Plate.Fits(bounds.Size));
         }
 
-        renderer.DrawOverlay([.. draws], appearance);
+        renderer.DrawOverlay([.. draws], appearance, _workspace.ToolpathView);
         if (_workspace.ShowBoundingBox)
         {
             renderer.DrawBox(bounds);
@@ -169,8 +181,20 @@ internal sealed unsafe partial class MainWindow
         return new BoundingBox(cut.Mesh.Bounds.Min + offset, cut.Mesh.Bounds.Max + offset);
     }
 
-    /// <summary>What the near plane has to make room for: the model, and the plate under it when shown.</summary>
-    private BoundingBox SceneBoundsWithPlate(BoundingBox bounds)
+    /// <summary>A print with its skirt and purge lines, which <paramref name="bounds"/> leaves out; any other model as it is.</summary>
+    private BoundingBox FullBounds(LoadedModel model, BoundingBox bounds)
+    {
+        if (model.Mesh?.Toolpath is not { FullBounds: { IsEmpty: false } full })
+        {
+            return bounds;
+        }
+
+        var offset = _workspace.Offset(model);
+        return bounds.Union(new BoundingBox(full.Min + offset, full.Max + offset));
+    }
+
+    /// <summary>What the near plane has to make room for: the model, and the plate when shown.</summary>
+    private BoundingBox SceneBounds(BoundingBox bounds, Vector3 plateCenter)
     {
         if (!_workspace.ShowBuildPlate || bounds.IsEmpty)
         {
@@ -178,9 +202,8 @@ internal sealed unsafe partial class MainWindow
         }
 
         var plate = _workspace.Plate;
-        var center = bounds.Center;
         var half = new Vector3(plate.Width * 0.5f, plate.Depth * 0.5f, 0);
-        return bounds.Union(new Vector3(center.X, center.Y, bounds.Min.Z) - half).Union(new Vector3(center.X, center.Y, bounds.Min.Z) + half);
+        return bounds.Union(plateCenter - half).Union(plateCenter + half);
     }
 
     private Matrix4x4 CutPlaneTransform(LoadedModel model) =>
@@ -371,9 +394,10 @@ internal sealed unsafe partial class MainWindow
             // The ray in the model's own coordinates; what a cut removed is not hit.
             var local = origin - _workspace.Offset(model);
             var cut = _workspace.Mode == CompareMode.Overlay ? null : _workspace.CutResult(index);
-            var hit = cut is not null
-                ? MeshPicking.Raycast(cut.Mesh, local, direction)
-                : MeshPicking.Raycast(model.Mesh!, local, direction, _workspace.CutEnabled && _workspace.Mode != CompareMode.Overlay ? _workspace.CutPlane(model) : null);
+            Plane? keep = _workspace.CutEnabled && _workspace.Mode != CompareMode.Overlay ? _workspace.CutPlane(model) : null;
+            var hit = cut is not null ? MeshPicking.Raycast(cut.Mesh, local, direction)
+                : model.Mesh!.Toolpath is { } toolpath ? MeshPicking.Raycast(toolpath, _workspace.ToolpathView, local, direction, keep)
+                : MeshPicking.Raycast(model.Mesh!, local, direction, keep);
             if (hit is { } t && (nearest is null || t < nearest))
             {
                 nearest = t;
@@ -415,7 +439,7 @@ internal sealed unsafe partial class MainWindow
         _axisTargets.Clear();
         if (_workspace.Count == 0)
         {
-            CenteredText(draw, _viewRect, "Select models in the library to view them\n\nCtrl+click or Shift+click to compare several\nCtrl+O or drop STL / 3MF files to open them directly", ColorTextDim);
+            CenteredText(draw, _viewRect, "Select models in the library to view them\n\nCtrl+click or Shift+click to compare several\nCtrl+O or drop STL, 3MF, STEP or G-code files to open them directly", ColorTextDim);
             return;
         }
 
@@ -485,7 +509,15 @@ internal sealed unsafe partial class MainWindow
             var cut = _workspace.CutResult(pane);
             var size = (cut?.Mesh.Bounds ?? mesh.Bounds).Size;
             var triangles = cut?.Mesh.TriangleCount ?? mesh.TriangleCount;
-            lines.Add(($"{size.X:N1} × {size.Y:N1} × {size.Z:N1} mm · {triangles:N0} triangles{(cut is null ? string.Empty : " after cut")}", ColorTextDim));
+            var content = mesh.Toolpath is { } toolpath
+                ? $"{toolpath.LayerHeights.Length:N0} layers · {toolpath.MoveCount:N0} lines"
+                : $"{triangles:N0} triangles{(cut is null ? string.Empty : " after cut")}";
+            lines.Add(($"{size.X:N1} × {size.Y:N1} × {size.Z:N1} mm · {content}", ColorTextDim));
+            if (mesh.Toolpath is { } limited && LayerText(limited) is { } layerText)
+            {
+                lines.Add((layerText, ColorText));
+            }
+
             if (_workspace.ShowBuildPlate)
             {
                 var plate = _workspace.Plate;
@@ -509,13 +541,16 @@ internal sealed unsafe partial class MainWindow
 
         if (shown is null && requested.State == ModelState.Loading)
         {
-            CenteredText(draw, rect, $"Loading {requested.Name}…", ColorTextDim);
+            var hint = _loaders.IsSlow(requested.Path)
+                ? "\n\nA STEP file is converted the first time it is opened.\nThat can take a while for large assemblies; after that it opens at once."
+                : string.Empty;
+            CenteredText(draw, rect, $"Loading {requested.Name}…{hint}", ColorTextDim);
         }
         else if (model.State == ModelState.Failed)
         {
             CenteredText(draw, rect, $"Could not open {model.Name}\n\n{model.Error}\n\nCtrl+C copies its path, Ctrl+E shows it in Explorer", ColorError);
         }
-        else if (model.IsLoaded && model.Mesh is { TriangleCount: 0 })
+        else if (model.IsLoaded && model.Mesh is { IsEmpty: true })
         {
             CenteredText(draw, rect, $"{model.Name} contains no geometry", ColorTextDim);
         }
@@ -523,6 +558,21 @@ internal sealed unsafe partial class MainWindow
         {
             CenteredText(draw, rect, "Not enough video memory to display this model", ColorError);
         }
+    }
+
+    /// <summary>Which layers of a print are shown, or null when all are.</summary>
+    private string? LayerText(ToolpathData toolpath)
+    {
+        var view = _workspace.ToolpathView;
+        if (!view.OnlyTop && float.IsPositiveInfinity(view.Limit))
+        {
+            return null;
+        }
+
+        var top = view.TopLayer(toolpath);
+        return top < 0
+            ? "No layer this low"
+            : $"{(view.OnlyTop ? "Only layer" : "Up to layer")} {top + 1:N0} · {toolpath.LayerHeights[top]:0.00} mm";
     }
 
     private void DrawOverlayLegend(ImDrawListPtr draw, PaneRect rect)

@@ -2,11 +2,12 @@ using System.Numerics;
 using Hexa.NET.ImGui;
 using ModelExplorer.Core;
 using ModelExplorer.Core.Viewing;
+using ModelExplorer.Geometry.Gcode;
 
 namespace ModelExplorer.App;
 
-// The floating windows over the view: appearance and the cutting plane. And the
-// settings that remember all of it between runs.
+// The floating windows over the view: appearance, the cutting plane and the layers
+// of a G-code file. And the settings that remember all of it between runs.
 internal sealed unsafe partial class MainWindow
 {
     private void DrawAppearanceWindow()
@@ -157,6 +158,93 @@ internal sealed unsafe partial class MainWindow
         }
     }
 
+    /// <summary>
+    /// The print the layer slider steps through: the active model if it is one,
+    /// otherwise the first one shown. Null without any G-code on screen.
+    /// </summary>
+    private ToolpathData? ActiveToolpath()
+    {
+        if (_workspace.Shown(_workspace.Active)?.Mesh?.Toolpath is { } active)
+        {
+            return active;
+        }
+
+        for (var i = 0; i < _workspace.Count; i++)
+        {
+            if (_workspace.Shown(i)?.Mesh?.Toolpath is { } toolpath)
+            {
+                return toolpath;
+            }
+        }
+
+        return null;
+    }
+
+    private void StepLayer(int delta)
+    {
+        if (ActiveToolpath() is { } toolpath)
+        {
+            var view = _workspace.ToolpathView;
+            view.SetTopLayer(toolpath, view.TopLayer(toolpath) + delta);
+        }
+    }
+
+    /// <summary>The layer slider and the types of line, for every G-code file shown.</summary>
+    private void DrawLayersWindow(ToolpathData toolpath)
+    {
+        var view = _workspace.ToolpathView;
+        ImGui.SetNextWindowPos(new Vector2(_viewRect.Right - (12 * Scale), _viewRect.Y + (12 * Scale)), ImGuiCond.FirstUseEver, new Vector2(1, 0));
+        ImGui.SetNextWindowBgAlpha(0.94f);
+        if (ImGui.Begin("Layers", ref _showLayers, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoDocking))
+        {
+            var count = toolpath.LayerHeights.Length;
+            var layer = Math.Max(view.TopLayer(toolpath), 0) + 1;
+            if (ImGui.VSliderInt("##layer", new Vector2(22, 260) * Scale, ref layer, 1, count, string.Empty))
+            {
+                view.SetTopLayer(toolpath, layer - 1);
+            }
+
+            ImGui.SetItemTooltip("Show the print up to this layer (, and . step by one, with Shift by ten)");
+            ImGui.SameLine();
+            ImGui.BeginGroup();
+            ImGui.TextUnformatted($"Layer {layer:N0} of {count:N0}");
+            ImGui.TextDisabled($"{toolpath.LayerHeights[layer - 1]:0.00} mm");
+            var only = view.OnlyTop;
+            if (ImGui.Checkbox("Only this layer", ref only))
+            {
+                view.OnlyTop = only;
+            }
+
+            ImGui.Separator();
+            var present = 0u;
+            for (var i = 0; i < _workspace.Count; i++)
+            {
+                present |= _workspace.Shown(i)?.Mesh?.Toolpath?.RolesPresent ?? 0;
+            }
+
+            foreach (var role in Enum.GetValues<ToolpathRole>())
+            {
+                if ((present >> (int)role & 1) == 0)
+                {
+                    continue;
+                }
+
+                var color = role == ToolpathRole.Unknown ? _workspace.Appearance.Color.Color : GcodeRoles.Color(role);
+                ImGui.ColorButton($"##{role}", new Vector4(color, 1), ImGuiColorEditFlags.NoTooltip | ImGuiColorEditFlags.NoDragDrop, new Vector2(ImGui.GetTextLineHeight()));
+                ImGui.SameLine();
+                var visible = view.Shows(role);
+                if (ImGui.Checkbox(GcodeRoles.Label(role), ref visible))
+                {
+                    view.Show(role, visible);
+                }
+            }
+
+            ImGui.EndGroup();
+        }
+
+        ImGui.End();
+    }
+
     // ------------------------------------------------------------------ settings
 
     private void ApplySettings()
@@ -164,6 +252,7 @@ internal sealed unsafe partial class MainWindow
         var s = _settings;
         _showLibrary = s.ShowLibrary;
         _showModels = s.ShowModels;
+        _showLayers = s.ShowLayers;
         _gridView = s.GridView;
         _thumbnailSize = Math.Clamp(s.ThumbnailSize / 8 * 8, 88, 256);
         if (s.Sort >= 0 && s.Sort < _library.SortOptions.Count)
@@ -209,6 +298,7 @@ internal sealed unsafe partial class MainWindow
 
         s.ShowLibrary = _showLibrary;
         s.ShowModels = _showModels;
+        s.ShowLayers = _showLayers;
         s.GridView = _gridView;
         s.ThumbnailSize = _thumbnailSize;
         s.Sort = Math.Max(0, _library.SortOptions.ToList().IndexOf(_library.Sort));

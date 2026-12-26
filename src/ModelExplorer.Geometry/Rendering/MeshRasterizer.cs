@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using ModelExplorer.Geometry.Gcode;
 
 namespace ModelExplorer.Geometry.Rendering;
 
@@ -73,10 +74,17 @@ public static class MeshRasterizer
             Array.Clear(coverage, 0, pixels);
             Array.Fill(depth, float.PositiveInfinity, 0, pixels);
 
-            if (mesh.TriangleCount > 0 && !mesh.Bounds.IsEmpty)
+            if (!mesh.IsEmpty && !mesh.Bounds.IsEmpty)
             {
-                var camera = Camera.Frame(mesh.Bounds, FieldOfViewRadians, FrameFill);
-                Draw(mesh, camera, scale, colour, coverage, depth, cancellationToken);
+                var canvas = new Canvas(Camera.Frame(mesh.Bounds, FieldOfViewRadians, FrameFill), scale, colour, coverage, depth);
+                if (mesh.Toolpath is { } toolpath)
+                {
+                    Draw(toolpath, canvas, cancellationToken);
+                }
+                else
+                {
+                    Draw(mesh, canvas, cancellationToken);
+                }
             }
 
             return Downsample(colour, coverage, size, scale);
@@ -89,19 +97,10 @@ public static class MeshRasterizer
         }
     }
 
-    private static void Draw(
-        MeshData mesh,
-        Camera camera,
-        int scale,
-        Vector3[] colour,
-        float[] coverage,
-        float[] depth,
-        CancellationToken cancellationToken)
+    private static void Draw(MeshData mesh, in Canvas canvas, CancellationToken cancellationToken)
     {
         var positions = mesh.Positions;
         var indices = mesh.Indices;
-        var half = scale * 0.5f;
-
         for (var t = 0; t + 2 < indices.Length; t += 3)
         {
             if ((t & 0xFFFF) == 0)
@@ -109,103 +108,159 @@ public static class MeshRasterizer
                 cancellationToken.ThrowIfCancellationRequested();
             }
 
-            var w0 = positions[indices[t]];
-            var w1 = positions[indices[t + 1]];
-            var w2 = positions[indices[t + 2]];
+            Fill(canvas, positions[indices[t]], positions[indices[t + 1]], positions[indices[t + 2]], Diffuse);
+        }
+    }
 
-            var v0 = camera.ToView(w0);
-            var v1 = camera.ToView(w1);
-            var v2 = camera.ToView(w2);
+    /// <summary>
+    /// Beads as open boxes: the top and the side facing the camera. A bead is about
+    /// a pixel wide here, so its round shape could not be seen, while flat tops and
+    /// sides join their neighbours into the closed surface the eye expects.
+    /// </summary>
+    private static void Draw(ToolpathData toolpath, in Canvas canvas, CancellationToken cancellationToken)
+    {
+        // Infill is inside, and what is not part of the object is outside the picture.
+        var hidden = 1u << (int)ToolpathRole.Infill;
+        hidden |= (toolpath.RolesPresent & ~ToolpathData.AuxiliaryRoles) != 0 ? ToolpathData.AuxiliaryRoles : 0;
+        if ((toolpath.RolesPresent & ~hidden) == 0)
+        {
+            hidden = 0;
+        }
 
-            // Anything touching or behind the eye plane is dropped whole rather
-            // than clipped: at thumbnail scale the framing guarantees the model
-            // is well in front of the camera, so this only ever fires on stray
-            // geometry far outside the bounds it was framed from.
-            if (v0.Z <= camera.Near || v1.Z <= camera.Near || v2.Z <= camera.Near)
+        var points = toolpath.Points;
+        for (var i = 1; i < points.Length; i++)
+        {
+            if ((i & 0xFFFF) == 1)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            ref readonly var end = ref points[i];
+            if (!end.IsDrawn || (hidden >> (int)end.Role & 1) != 0)
             {
                 continue;
             }
 
-            var s0 = camera.ToScreen(v0, half);
-            var s1 = camera.ToScreen(v1, half);
-            var s2 = camera.ToScreen(v2, half);
-
-            var area = ((s1.X - s0.X) * (s2.Y - s0.Y)) - ((s1.Y - s0.Y) * (s2.X - s0.X));
-            if (area == 0)
+            var a = points[i - 1].Position;
+            var b = end.Position;
+            var across = Vector3.Cross(b - a, Vector3.UnitZ);
+            var length = across.Length();
+            if (length <= 1e-6f)
             {
                 continue;
             }
 
-            // Wound the other way? Swap two vertices rather than culling. STL has
-            // no reliable winding, and a model with inconsistent facets would
-            // otherwise render full of holes.
-            if (area < 0)
+            across *= end.Width * 0.5f / length;
+            if (Vector3.Dot(across, canvas.Camera.Eye - a) < 0)
             {
-                (s1, s2) = (s2, s1);
-                (v1, v2) = (v2, v1);
-                area = -area;
+                across = -across;
             }
 
-            var minX = Math.Max(0, (int)MathF.Floor(Min3(s0.X, s1.X, s2.X)));
-            var maxX = Math.Min(scale - 1, (int)MathF.Ceiling(Max3(s0.X, s1.X, s2.X)));
-            var minY = Math.Max(0, (int)MathF.Floor(Min3(s0.Y, s1.Y, s2.Y)));
-            var maxY = Math.Min(scale - 1, (int)MathF.Ceiling(Max3(s0.Y, s1.Y, s2.Y)));
+            var color = GcodeRoles.Color(end.Role);
+            var down = new Vector3(0, 0, -end.Height);
+            Fill(canvas, a - across, b - across, b + across, color);
+            Fill(canvas, a - across, b + across, a + across, color);
+            Fill(canvas, a + across, b + across, b + across + down, color);
+            Fill(canvas, a + across, b + across + down, a + across + down, color);
+        }
+    }
 
-            if (minX > maxX || minY > maxY)
+    private static void Fill(in Canvas canvas, Vector3 w0, Vector3 w1, Vector3 w2, Vector3 diffuse)
+    {
+        ref readonly var camera = ref canvas.Camera;
+        var scale = canvas.Scale;
+        var half = scale * 0.5f;
+        var v0 = camera.ToView(w0);
+        var v1 = camera.ToView(w1);
+        var v2 = camera.ToView(w2);
+
+        // Anything touching or behind the eye plane is dropped whole rather
+        // than clipped: at thumbnail scale the framing guarantees the model
+        // is well in front of the camera, so this only ever fires on stray
+        // geometry far outside the bounds it was framed from.
+        if (v0.Z <= camera.Near || v1.Z <= camera.Near || v2.Z <= camera.Near)
+        {
+            return;
+        }
+
+        var s0 = camera.ToScreen(v0, half);
+        var s1 = camera.ToScreen(v1, half);
+        var s2 = camera.ToScreen(v2, half);
+
+        var area = ((s1.X - s0.X) * (s2.Y - s0.Y)) - ((s1.Y - s0.Y) * (s2.X - s0.X));
+        if (area == 0)
+        {
+            return;
+        }
+
+        // Wound the other way? Swap two vertices rather than culling. STL has
+        // no reliable winding, and a model with inconsistent facets would
+        // otherwise render full of holes.
+        if (area < 0)
+        {
+            (s1, s2) = (s2, s1);
+            (v1, v2) = (v2, v1);
+            area = -area;
+        }
+
+        var minX = Math.Max(0, (int)MathF.Floor(Min3(s0.X, s1.X, s2.X)));
+        var maxX = Math.Min(scale - 1, (int)MathF.Ceiling(Max3(s0.X, s1.X, s2.X)));
+        var minY = Math.Max(0, (int)MathF.Floor(Min3(s0.Y, s1.Y, s2.Y)));
+        var maxY = Math.Min(scale - 1, (int)MathF.Ceiling(Max3(s0.Y, s1.Y, s2.Y)));
+
+        if (minX > maxX || minY > maxY)
+        {
+            return;
+        }
+
+        // Flat shaded from the geometric normal: a tile is too small for the
+        // difference to smooth normals to show.
+        var normal = Vector3.Cross(w1 - w0, w2 - w0);
+        var lengthSquared = normal.LengthSquared();
+        if (lengthSquared <= 1e-20f)
+        {
+            return;
+        }
+
+        normal *= 1f / MathF.Sqrt(lengthSquared);
+        var shade = Shade(normal, camera.Eye, (w0 + w1 + w2) / 3f, diffuse);
+
+        var inverseArea = 1f / area;
+
+        for (var y = minY; y <= maxY; y++)
+        {
+            var py = y + 0.5f;
+            var row = y * scale;
+
+            for (var x = minX; x <= maxX; x++)
             {
-                continue;
-            }
+                var px = x + 0.5f;
 
-            // Flat shaded from the geometric normal. The mesh is unwelded — every
-            // triangle already carries one normal across its three vertices — so
-            // interpolating would only reproduce this value.
-            var normal = Vector3.Cross(w1 - w0, w2 - w0);
-            var lengthSquared = normal.LengthSquared();
-            if (lengthSquared <= 1e-20f)
-            {
-                continue;
-            }
+                var e0 = ((s1.X - s0.X) * (py - s0.Y)) - ((s1.Y - s0.Y) * (px - s0.X));
+                var e1 = ((s2.X - s1.X) * (py - s1.Y)) - ((s2.Y - s1.Y) * (px - s1.X));
+                var e2 = ((s0.X - s2.X) * (py - s2.Y)) - ((s0.Y - s2.Y) * (px - s2.X));
 
-            normal *= 1f / MathF.Sqrt(lengthSquared);
-            var shade = Shade(normal, camera.Eye, (w0 + w1 + w2) / 3f);
-
-            var inverseArea = 1f / area;
-
-            for (var y = minY; y <= maxY; y++)
-            {
-                var py = y + 0.5f;
-                var row = y * scale;
-
-                for (var x = minX; x <= maxX; x++)
+                if (e0 < 0 || e1 < 0 || e2 < 0)
                 {
-                    var px = x + 0.5f;
-
-                    var e0 = ((s1.X - s0.X) * (py - s0.Y)) - ((s1.Y - s0.Y) * (px - s0.X));
-                    var e1 = ((s2.X - s1.X) * (py - s1.Y)) - ((s2.Y - s1.Y) * (px - s1.X));
-                    var e2 = ((s0.X - s2.X) * (py - s2.Y)) - ((s0.Y - s2.Y) * (px - s2.X));
-
-                    if (e0 < 0 || e1 < 0 || e2 < 0)
-                    {
-                        continue;
-                    }
-
-                    // Barycentric weights, used only for depth. Interpolating the
-                    // reciprocal is what makes it correct under perspective.
-                    var b0 = e1 * inverseArea;
-                    var b1 = e2 * inverseArea;
-                    var b2 = e0 * inverseArea;
-                    var z = 1f / ((b0 / v0.Z) + (b1 / v1.Z) + (b2 / v2.Z));
-
-                    var i = row + x;
-                    if (z >= depth[i])
-                    {
-                        continue;
-                    }
-
-                    depth[i] = z;
-                    colour[i] = shade;
-                    coverage[i] = 1f;
+                    continue;
                 }
+
+                // Barycentric weights, used only for depth. Interpolating the
+                // reciprocal is what makes it correct under perspective.
+                var b0 = e1 * inverseArea;
+                var b1 = e2 * inverseArea;
+                var b2 = e0 * inverseArea;
+                var z = 1f / ((b0 / v0.Z) + (b1 / v1.Z) + (b2 / v2.Z));
+
+                var i = row + x;
+                if (z >= canvas.Depth[i])
+                {
+                    continue;
+                }
+
+                canvas.Depth[i] = z;
+                canvas.Colour[i] = shade;
+                canvas.Coverage[i] = 1f;
             }
         }
     }
@@ -215,7 +270,7 @@ public static class MeshRasterizer
     /// the eye instead of back-facing triangles being culled, so a model with
     /// inverted facets is merely lit oddly rather than full of holes.
     /// </summary>
-    private static Vector3 Shade(Vector3 normal, Vector3 eye, Vector3 point)
+    private static Vector3 Shade(Vector3 normal, Vector3 eye, Vector3 point, Vector3 diffuse)
     {
         var toEye = Vector3.Normalize(eye - point);
         if (Vector3.Dot(normal, toEye) < 0)
@@ -223,14 +278,14 @@ public static class MeshRasterizer
             normal = -normal;
         }
 
-        var colour = Ambient * Diffuse;
-        colour += Contribution(normal, toEye, -KeyLight, KeyColor);
-        colour += Contribution(normal, toEye, -FillLight, FillColor);
+        var colour = Ambient * diffuse;
+        colour += Contribution(normal, toEye, -KeyLight, KeyColor, diffuse);
+        colour += Contribution(normal, toEye, -FillLight, FillColor, diffuse);
 
         return Vector3.Clamp(colour, Vector3.Zero, Vector3.One);
     }
 
-    private static Vector3 Contribution(Vector3 normal, Vector3 toEye, Vector3 toLight, Vector3 lightColour)
+    private static Vector3 Contribution(Vector3 normal, Vector3 toEye, Vector3 toLight, Vector3 lightColour, Vector3 diffuse)
     {
         var lambert = Vector3.Dot(normal, toLight);
         if (lambert <= 0)
@@ -238,7 +293,7 @@ public static class MeshRasterizer
             return Vector3.Zero;
         }
 
-        var result = Diffuse * lightColour * lambert;
+        var result = diffuse * lightColour * lambert;
 
         // Blinn-Phong: the half vector avoids computing a reflection per pixel.
         var half = Vector3.Normalize(toLight + toEye);
@@ -305,6 +360,16 @@ public static class MeshRasterizer
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static float Max3(float a, float b, float c) => MathF.Max(a, MathF.Max(b, c));
+
+    /// <summary>What a picture is drawn with and into.</summary>
+    private readonly struct Canvas(Camera camera, int scale, Vector3[] colour, float[] coverage, float[] depth)
+    {
+        public readonly Camera Camera = camera;
+        public readonly int Scale = scale;
+        public readonly Vector3[] Colour = colour;
+        public readonly float[] Coverage = coverage;
+        public readonly float[] Depth = depth;
+    }
 
     /// <summary>
     /// A perspective camera framed on the model's bounding sphere, so the fit

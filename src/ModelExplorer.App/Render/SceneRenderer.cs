@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using ModelExplorer.Core.Viewing;
 using ModelExplorer.Geometry;
+using ModelExplorer.Geometry.Gcode;
 using Windows.Win32.Graphics.Direct3D;
 using Windows.Win32.Graphics.Direct3D11;
 using Windows.Win32.Graphics.Dxgi.Common;
@@ -34,8 +35,26 @@ internal struct ObjectConstants
     public Vector2 PaneOrigin;
 }
 
-/// <summary>A model to draw: its buffers, where it is moved to, how it is coloured, and the plane cutting it.</summary>
-internal readonly record struct ModelDraw(GpuMesh Mesh, Vector3 Offset, Vector3 Color, float Opacity, Plane? Clip = null);
+/// <summary>Colours of a toolpath's line types. Matches cbuffer Toolpath in toolpath.hlsl.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct ToolpathConstants
+{
+    /// <summary>One per <see cref="ToolpathRole"/>; an alpha of 0 hides the type.</summary>
+    public RoleColors Colors;
+
+    [System.Runtime.CompilerServices.InlineArray(Count)]
+    internal struct RoleColors
+    {
+        public const int Count = 16;
+        private Vector4 _first;
+    }
+}
+
+/// <summary>
+/// A model to draw: its buffers, where it is moved to, how it is coloured, and the
+/// plane cutting it. <paramref name="Gpu"/> is a <see cref="GpuMesh"/> or a <see cref="GpuToolpath"/>.
+/// </summary>
+internal readonly record struct ModelDraw(IDisposable Gpu, Vector3 Offset, Vector3 Color, float Opacity, Plane? Clip = null);
 
 /// <summary>
 /// Draws the panes: models, overlays and comparison views. UI thread only.
@@ -57,10 +76,10 @@ internal sealed unsafe class SceneRenderer : IDisposable
     private static readonly Vector4 PlateOverrunColor = new(0xE0 / 255f, 0x52 / 255f, 0x52 / 255f, 1f);
 
     private readonly GraphicsDevice _gpu;
-    private ID3D11VertexShader* _meshVs, _lineVs, _compositeVs;
-    private ID3D11PixelShader* _meshPs, _overlayPs, _linePs, _compositePs;
+    private ID3D11VertexShader* _meshVs, _toolpathVs, _lineVs, _compositeVs;
+    private ID3D11PixelShader* _meshPs, _toolpathPs, _overlayPs, _linePs, _compositePs;
     private ID3D11InputLayout* _meshLayout, _lineLayout;
-    private ID3D11Buffer* _frameBuffer, _objectBuffer;
+    private ID3D11Buffer* _frameBuffer, _objectBuffer, _toolpathBuffer, _beadIndices;
     private ID3D11RasterizerState* _solid, _wireframe, _edges;
     private ID3D11DepthStencilState* _depthWrite, _depthRead, _depthOff;
     private ID3D11BlendState* _alphaBlend, _oitBlend;
@@ -82,9 +101,11 @@ internal sealed unsafe class SceneRenderer : IDisposable
         _gpu = gpu;
         var device = gpu.Device;
         _meshVs = CreateVertexShader(device, Shaders.MeshVs);
+        _toolpathVs = CreateVertexShader(device, Shaders.ToolpathVs);
         _lineVs = CreateVertexShader(device, Shaders.LineVs);
         _compositeVs = CreateVertexShader(device, Shaders.CompositeVs);
         _meshPs = CreatePixelShader(device, Shaders.MeshPs);
+        _toolpathPs = CreatePixelShader(device, Shaders.ToolpathPs);
         _overlayPs = CreatePixelShader(device, Shaders.MeshOverlayPs);
         _linePs = CreatePixelShader(device, Shaders.LinePs);
         _compositePs = CreatePixelShader(device, Shaders.CompositePs);
@@ -92,6 +113,8 @@ internal sealed unsafe class SceneRenderer : IDisposable
         _lineLayout = CreateLayout(device, Shaders.LineVs, twoStreams: false);
         _frameBuffer = CreateConstantBuffer(device, sizeof(FrameConstants));
         _objectBuffer = CreateConstantBuffer(device, sizeof(ObjectConstants));
+        _toolpathBuffer = CreateConstantBuffer(device, sizeof(ToolpathConstants));
+        _beadIndices = GpuMesh.CreateBuffer(device, MemoryMarshal.AsBytes(GpuToolpath.BeadIndices), D3D11_BIND_FLAG.D3D11_BIND_INDEX_BUFFER);
 
         // Nothing is culled: an STL's winding cannot be trusted, and the cut
         // preview draws the back faces as the cap.
@@ -198,10 +221,30 @@ internal sealed unsafe class SceneRenderer : IDisposable
     }
 
     /// <summary>
+    /// Draws the visible part of a print, each line in the colour of its type.
+    /// <paramref name="clip"/> cuts it: the beads are closed, so their cut ends look solid.
+    /// </summary>
+    public void DrawToolpath(GpuToolpath toolpath, ToolpathView view, Vector3 offset, Appearance appearance, Plane? clip = null)
+    {
+        var context = _gpu.Context;
+        BindMeshPipeline(_toolpathPs);
+        SetBlend(null);
+        context->OMSetDepthStencilState(_depthWrite, 0);
+        context->RSSetState(_solid);
+        DrawBeads(toolpath, view, appearance.Color.Color, new ObjectConstants
+        {
+            World = Matrix4x4.CreateTranslation(offset),
+            ClipPlane = clip is { } plane ? new Vector4(plane.Normal, plane.D) : Vector4.Zero,
+            Material = new Vector4(appearance.Shading.SpecularStrength, appearance.Shading.Shininess, 0, 0),
+            Flags = clip is null ? 0 : FlagClip,
+        });
+    }
+
+    /// <summary>
     /// Draws several models see-through over each other, each in its own colour,
     /// blended without sorting, then lays the result over the pane.
     /// </summary>
-    public void DrawOverlay(ReadOnlySpan<ModelDraw> models, Appearance appearance)
+    public void DrawOverlay(ReadOnlySpan<ModelDraw> models, Appearance appearance, ToolpathView view)
     {
         if (models.IsEmpty)
         {
@@ -225,14 +268,22 @@ internal sealed unsafe class SceneRenderer : IDisposable
         var shading = appearance.Shading;
         foreach (var model in models)
         {
-            DrawChunks(model.Mesh, new ObjectConstants
+            var constants = new ObjectConstants
             {
                 World = Matrix4x4.CreateTranslation(model.Offset),
                 Color = new Vector4(model.Color, Math.Clamp(model.Opacity, 0, 1)),
                 ClipPlane = model.Clip is { } plane ? new Vector4(plane.Normal, plane.D) : Vector4.Zero,
                 Material = new Vector4(MathF.Max(shading.SpecularStrength, 0.12f), MathF.Max(shading.Shininess, 12), 0, 0),
                 Flags = (shading.FlatShading ? FlagFlat : 0) | (model.Clip is null ? 0 : FlagClip),
-            });
+            };
+            if (model.Gpu is GpuToolpath toolpath)
+            {
+                DrawBeads(toolpath, view, model.Color, constants);
+            }
+            else if (model.Gpu is GpuMesh mesh)
+            {
+                DrawChunks(mesh, constants);
+            }
         }
 
         // Back into the pane, over whatever was drawn there before.
@@ -268,19 +319,12 @@ internal sealed unsafe class SceneRenderer : IDisposable
     }
 
     /// <summary>
-    /// The printer's bed under a model: centred beneath its footprint, at the
-    /// height of its lowest point, which is what a slicer shows after import.
+    /// The printer's bed, its middle at <paramref name="center"/>.
     /// </summary>
-    public void DrawPlate(BuildPlate plate, BoundingBox bounds, bool fits)
+    public void DrawPlate(BuildPlate plate, Vector3 center, bool fits)
     {
-        if (bounds.IsEmpty)
-        {
-            return;
-        }
-
         EnsurePlate(plate);
-        var center = bounds.Center;
-        var world = Matrix4x4.CreateTranslation(center.X, center.Y, bounds.Min.Z);
+        var world = Matrix4x4.CreateTranslation(center);
         DrawFlat(_plateSurface!, world, PlateSurfaceColor, _depthWrite, null);
         DrawFlat(_plateGrid!, world, PlateGridColor, _depthWrite, null);
         DrawFlat(_plateOutline!, world, fits ? PlateFitColor : PlateOverrunColor, _depthWrite, null);
@@ -313,12 +357,16 @@ internal sealed unsafe class SceneRenderer : IDisposable
         Release(ref _edges);
         Release(ref _frameBuffer);
         Release(ref _objectBuffer);
+        Release(ref _toolpathBuffer);
+        Release(ref _beadIndices);
         Release(ref _meshLayout);
         Release(ref _lineLayout);
         Release(ref _meshVs);
+        Release(ref _toolpathVs);
         Release(ref _lineVs);
         Release(ref _compositeVs);
         Release(ref _meshPs);
+        Release(ref _toolpathPs);
         Release(ref _overlayPs);
         Release(ref _linePs);
         Release(ref _compositePs);
@@ -368,6 +416,46 @@ internal sealed unsafe class SceneRenderer : IDisposable
                 context->Draw((uint)chunk.VertexCount, 0);
             }
         }
+    }
+
+    /// <summary>
+    /// The beads of the visible layers, one instance each; the vertex shader builds
+    /// them from the point buffer. Leaves the mesh pipeline bound, as it found it.
+    /// </summary>
+    private void DrawBeads(GpuToolpath toolpath, ToolpathView view, Vector3 unlabelled, ObjectConstants constants)
+    {
+        if (toolpath.IsDisposed)
+        {
+            return;
+        }
+
+        var colors = new ToolpathConstants();
+        for (var i = 0; i < ToolpathConstants.RoleColors.Count; i++)
+        {
+            var role = (ToolpathRole)i;
+            colors.Colors[i] = new Vector4(role == ToolpathRole.Unknown ? unlabelled : GcodeRoles.Color(role), view.Shows(role) ? 1 : 0);
+        }
+
+        Upload(_toolpathBuffer, colors);
+        var context = _gpu.Context;
+        var points = toolpath.View;
+        var buffer = _toolpathBuffer;
+        context->IASetInputLayout(null);
+        context->IASetIndexBuffer(_beadIndices, DXGI_FORMAT.DXGI_FORMAT_R16_UINT, 0);
+        context->VSSetShader(_toolpathVs, null, 0);
+        context->VSSetConstantBuffers(2, 1, &buffer);
+        context->VSSetShaderResources(1, 1, &points);
+        foreach (var (first, count) in toolpath.Source.VisibleRuns(view.Limit, view.OnlyTop))
+        {
+            constants.PrimitiveBase = (uint)first;
+            Upload(_objectBuffer, constants);
+            context->DrawIndexedInstanced((uint)GpuToolpath.BeadIndices.Length, (uint)count, 0, 0, 0);
+        }
+
+        points = null;
+        context->VSSetShaderResources(1, 1, &points);
+        context->VSSetShader(_meshVs, null, 0);
+        context->IASetInputLayout(_meshLayout);
     }
 
     private void DrawFlat(LineGeometry geometry, Matrix4x4 world, Vector4 color, ID3D11DepthStencilState* depth, ID3D11BlendState* blend)

@@ -76,16 +76,8 @@ float3 HeatColor(float d)
     return t < 0.5 ? lerp(within, middle, t * 2) : lerp(middle, worst, t * 2 - 1);
 }
 
-float3 Lit(PsIn i, bool front, uint primitive)
+float3 Surface(PsIn i, bool front, float3 base, float specular)
 {
-    float3 base = color.rgb;
-    float specular = material.x;
-    if (flags & FLAG_HEATMAP)
-    {
-        base = HeatColor(distances[primitiveBase + primitive]);
-        specular = 0;
-    }
-
     // Derivatives before any branch: they need every pixel of the quad.
     float3 facet = normalize(cross(ddx(i.world), ddy(i.world)));
     float3 n = normalize(i.normal);
@@ -104,6 +96,18 @@ float3 Lit(PsIn i, bool front, uint primitive)
         n = front ? n : -n;
     }
     return Shade(base, n, i.world, specular);
+}
+
+float3 Lit(PsIn i, bool front, uint primitive)
+{
+    float3 base = color.rgb;
+    float specular = material.x;
+    if (flags & FLAG_HEATMAP)
+    {
+        base = HeatColor(distances[primitiveBase + primitive]);
+        specular = 0;
+    }
+    return Surface(i, front, base, specular);
 }
 
 float4 ps_main(PsIn i, uint primitive : SV_PrimitiveID, bool front : SV_IsFrontFace) : SV_Target

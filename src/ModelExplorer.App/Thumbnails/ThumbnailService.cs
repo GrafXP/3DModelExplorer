@@ -3,6 +3,7 @@ using ModelExplorer.App.Render;
 using ModelExplorer.Core.Thumbnails;
 using ModelExplorer.Geometry;
 using ModelExplorer.Geometry.Rendering;
+using ModelExplorer.Geometry.Step;
 using ModelExplorer.Indexing;
 
 namespace ModelExplorer.App.Thumbnails;
@@ -50,7 +51,10 @@ internal sealed class ThumbnailService : IDisposable
 
         // Half the cores, capped. The workers parse files, which is as much disk as
         // CPU, and the viewport must keep its share of the machine meanwhile.
-        _queue = new WorkQueue(Math.Clamp(Environment.ProcessorCount / 2, 1, 4), "Thumbnail worker");
+        // At most half of them on files that take seconds each, so that a folder of
+        // STEP files does not hold up the thumbnails of everything else.
+        var workers = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+        _queue = new WorkQueue(workers, Math.Max(1, workers / 2), "Thumbnail worker");
     }
 
     public int CellSize => _atlas?.CellSize ?? 0;
@@ -114,7 +118,7 @@ internal sealed class ThumbnailService : IDisposable
 
         var cell = _atlas.CellSize;
         var generation = _generation;
-        var job = _queue.Enqueue(priority, token => Produce(file, cell, generation, token));
+        var job = _queue.Enqueue(priority, _loaders.IsSlow(file.RelativePath), token => Produce(file, cell, generation, token));
         _requests[file.Id] = (job, _frame);
         return false;
     }
@@ -173,8 +177,11 @@ internal sealed class ThumbnailService : IDisposable
         return any;
     }
 
-    /// <summary>Forgets every thumbnail, in memory, in the atlas and on disk. Returns how many files were removed.</summary>
-    public async Task<int> ClearCacheAsync()
+    /// <summary>
+    /// Forgets every thumbnail, in memory, in the atlas and on disk, and the converted
+    /// STEP files. Returns how many files were removed.
+    /// </summary>
+    public async Task<(int Thumbnails, int Meshes)> ClearCacheAsync()
     {
         CancelAll();
         _failed.Clear();
@@ -185,7 +192,7 @@ internal sealed class ThumbnailService : IDisposable
             _memoryOrder.Clear();
         }
 
-        return await Task.Run(_cache.Clear);
+        return await Task.Run(() => (_cache.Clear(), new StepMeshCache(StepMeshCache.DefaultDirectory).Clear()));
     }
 
     public void Dispose()
@@ -301,7 +308,8 @@ internal sealed class ThumbnailService : IDisposable
 /// <summary>
 /// A few low-priority threads working through jobs, the most urgent first. A job's
 /// priority can change while it waits; a cancelled job that has not started never
-/// runs, one that has started sees its token cancelled.
+/// runs, one that has started sees its token cancelled. Of the slow jobs only so many
+/// run at once, whatever their priority; the other threads take the next quick one.
 /// </summary>
 internal sealed class WorkQueue : IDisposable
 {
@@ -310,9 +318,12 @@ internal sealed class WorkQueue : IDisposable
     private readonly Thread[] _threads;
     private readonly SemaphoreSlim _available = new(0);
     private readonly CancellationTokenSource _shutdown = new();
+    private readonly int _slowLimit;
+    private int _slowRunning;
 
-    public WorkQueue(int threads, string name)
+    public WorkQueue(int threads, int slowLimit, string name)
     {
+        _slowLimit = slowLimit;
         _threads = new Thread[threads];
         for (var i = 0; i < threads; i++)
         {
@@ -323,9 +334,9 @@ internal sealed class WorkQueue : IDisposable
         }
     }
 
-    public Job Enqueue(int priority, Action<CancellationToken> work)
+    public Job Enqueue(int priority, bool slow, Action<CancellationToken> work)
     {
-        var job = new Job(work) { Priority = priority };
+        var job = new Job(work, slow) { Priority = priority };
         lock (_gate)
         {
             _pending.Add(job);
@@ -382,7 +393,7 @@ internal sealed class WorkQueue : IDisposable
             {
                 foreach (var job in _pending)
                 {
-                    if (next is null || job.Priority < next.Priority)
+                    if ((!job.Slow || _slowRunning < _slowLimit) && (next is null || job.Priority < next.Priority))
                     {
                         next = job;
                     }
@@ -394,6 +405,7 @@ internal sealed class WorkQueue : IDisposable
                 }
 
                 _pending.Remove(next);
+                _slowRunning += next.Slow ? 1 : 0;
                 running = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
                 next.Running = running;
             }
@@ -410,15 +422,24 @@ internal sealed class WorkQueue : IDisposable
                 lock (_gate)
                 {
                     next.Running = null;
+                    _slowRunning -= next.Slow ? 1 : 0;
                 }
 
                 running.Dispose();
+                if (next.Slow)
+                {
+                    // A thread may have woken for a slow job, found the limit reached
+                    // and gone back to sleep: its turn is now.
+                    _available.Release();
+                }
             }
         }
     }
 
-    internal sealed class Job(Action<CancellationToken> work)
+    internal sealed class Job(Action<CancellationToken> work, bool slow)
     {
+        public bool Slow { get; } = slow;
+
         public Action<CancellationToken> Work { get; } = work;
 
         public int Priority { get; set; }

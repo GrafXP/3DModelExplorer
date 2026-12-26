@@ -28,6 +28,8 @@ body:
       options:
         - STL
         - 3MF
+        - STEP
+        - G-code
         - Not model-specific
     validations:
       required: true

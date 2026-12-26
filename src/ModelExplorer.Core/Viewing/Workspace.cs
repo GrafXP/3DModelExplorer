@@ -218,6 +218,9 @@ public sealed class Workspace : IDisposable
 
     public Appearance Appearance { get; } = new();
 
+    /// <summary>Which layers and line types of the shown G-code files are drawn.</summary>
+    public ToolpathView ToolpathView { get; } = new();
+
     /// <summary>Paths that were asked for but did not fit, for the caller to mention.</summary>
     public int Overflow { get; private set; }
 
@@ -238,6 +241,13 @@ public sealed class Workspace : IDisposable
         var next = distinct.Take(MaxModels).ToList();
         var previousShown = _shown;
         var previousActive = Active < _paths.Count ? _paths[Active] : null;
+
+        if (!next.Intersect(_paths, StringComparer.OrdinalIgnoreCase).Any())
+        {
+            // Nothing stays on screen that the layer limit was set for, and a new
+            // print must not come up cut off half way.
+            ToolpathView.ShowAllLayers();
+        }
 
         _paths.Clear();
         _paths.AddRange(next);
@@ -291,12 +301,12 @@ public sealed class Workspace : IDisposable
     /// </summary>
     public LoadedModel? Shown(int index) => index >= 0 && index < _shown.Length ? _shown[index] : null;
 
-    /// <summary>Loaded meshes of the panes, in pane order, for the overlay.</summary>
+    /// <summary>Models of the panes that there is something to draw of, in pane order.</summary>
     public IEnumerable<(int Index, LoadedModel Model)> LoadedModels()
     {
         for (var i = 0; i < _shown.Length; i++)
         {
-            if (_shown[i] is { IsLoaded: true, Mesh.TriangleCount: > 0 } model)
+            if (_shown[i] is { IsLoaded: true, Mesh.IsEmpty: false } model)
             {
                 yield return (i, model);
             }
@@ -461,6 +471,34 @@ public sealed class Workspace : IDisposable
         }
     }
 
+    /// <summary>
+    /// Where the middle of the build plate goes for a model with these bounds: under
+    /// its centre, as a slicer places an imported model. G-code already says where on
+    /// the bed it prints, so there the plate goes where the printer has it, provided
+    /// the print lies on it: with the origin in the front left corner, or in the
+    /// middle, as on delta printers.
+    /// </summary>
+    public Vector3 PlateCenter(LoadedModel model, BoundingBox bounds)
+    {
+        var under = new Vector3(bounds.Center.X, bounds.Center.Y, bounds.Min.Z);
+        if (_alignCenters || model.Mesh?.Toolpath is null)
+        {
+            return under;
+        }
+
+        var half = new Vector2(Plate.Width, Plate.Depth) * 0.5f;
+        foreach (var center in (ReadOnlySpan<Vector2>)[half, Vector2.Zero])
+        {
+            if (bounds.Min.X >= center.X - half.X && bounds.Max.X <= center.X + half.X &&
+                bounds.Min.Y >= center.Y - half.Y && bounds.Max.Y <= center.Y + half.Y)
+            {
+                return new Vector3(center, 0);
+            }
+        }
+
+        return under;
+    }
+
     // ------------------------------------------------------------------ deviation
 
     /// <summary>Distances within this many millimetres count as matching (green).</summary>
@@ -512,6 +550,16 @@ public sealed class Workspace : IDisposable
         if (_mode != CompareMode.Deviation)
         {
             return string.Empty;
+        }
+
+        if (Shown(index)?.Mesh?.Toolpath is not null)
+        {
+            return "Not measured: G-code has no surface";
+        }
+
+        if (Shown(Active)?.Mesh?.Toolpath is not null)
+        {
+            return "Not measured: the reference is G-code, which has no surface";
         }
 
         if (DeviationPair(index) is not var (model, reference))
@@ -702,7 +750,7 @@ public sealed class Workspace : IDisposable
     /// <summary>What the cut of a pane's model came to, in words.</summary>
     public string CutText(int index)
     {
-        if (!_cutEnabled || Shown(index) is not { IsLoaded: true, Mesh: { } mesh })
+        if (!_cutEnabled || Shown(index) is not { IsLoaded: true, Mesh: { TriangleCount: > 0 } mesh })
         {
             return string.Empty;
         }
@@ -755,6 +803,11 @@ public sealed class Workspace : IDisposable
         foreach (var (_, model) in LoadedModels())
         {
             var mesh = model.Mesh!;
+            if (mesh.TriangleCount == 0)
+            {
+                continue; // a toolpath: the renderer's clipping is the cut
+            }
+
             if (_cuts.TryGetValue(mesh, out var existing))
             {
                 if (existing.Settings == _cut)

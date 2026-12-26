@@ -382,7 +382,12 @@ internal sealed unsafe partial class MainWindow
     private IDisposable? PrepareMesh(MeshData mesh, CancellationToken token)
     {
         _deviceReady.Wait(token);
-        return _device is { } gpu ? GpuMesh.Create(gpu.Device, mesh, token) : null;
+        if (_device is not { } gpu)
+        {
+            return null;
+        }
+
+        return mesh.Toolpath is { } toolpath ? GpuToolpath.Create(gpu.Device, toolpath) : GpuMesh.Create(gpu.Device, mesh, token);
     }
 
     private IDisposable? PrepareDistances(float[] distances)

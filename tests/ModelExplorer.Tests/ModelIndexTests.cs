@@ -118,7 +118,7 @@ public class ModelIndexStoreTests
         Assert.Null(root.LastScanUtc);
 
         var completed = new DateTime(2026, 8, 9, 12, 0, 0, DateTimeKind.Utc);
-        index.Store.MarkScanned(root.Id, completed);
+        index.Store.MarkScanned(root.Id, completed, ".stl");
 
         Assert.Equal(completed, index.Store.GetRoots().Single().LastScanUtc);
     }
@@ -277,5 +277,32 @@ public class IndexServiceTests
 
         Assert.Equal(2_000, summary.Indexed);
         Assert.True(summary.FilesPerSecond > 0);
+    }
+
+    [Fact]
+    public void AnIndexOfVersionOneIsUpgradedInPlace()
+    {
+        using var directory = new TempDirectory();
+        var path = Path.Combine(directory.Path, "index.db");
+        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path};Pooling=False"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                CREATE TABLE roots (id INTEGER PRIMARY KEY, path TEXT NOT NULL COLLATE NOCASE, is_network INTEGER NOT NULL,
+                    added_utc INTEGER NOT NULL, last_scan_utc INTEGER);
+                INSERT INTO roots VALUES (7, 'C:\models', 0, 1, 2);
+                """;
+            command.ExecuteNonQuery();
+        }
+
+        for (var opening = 0; opening < 2; opening++)
+        {
+            using var store = new ModelIndexStore(path);
+            var root = Assert.Single(store.GetRoots());
+            Assert.Equal((7, @"C:\models"), (root.Id, root.Path));
+            Assert.Null(root.ScannedExtensions);
+        }
     }
 }

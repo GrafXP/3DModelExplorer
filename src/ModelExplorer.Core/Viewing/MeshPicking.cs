@@ -1,9 +1,10 @@
 using System.Numerics;
 using ModelExplorer.Geometry;
+using ModelExplorer.Geometry.Gcode;
 
 namespace ModelExplorer.Core.Viewing;
 
-/// <summary>Finds where a ray first meets a mesh: what a right-click on a surface picks.</summary>
+/// <summary>Finds where a ray first meets a model: what a right-click on a surface picks.</summary>
 public static class MeshPicking
 {
     /// <summary>Triangles per parallel chunk: large enough to amortise the scheduling.</summary>
@@ -52,6 +53,67 @@ public static class MeshPicking
 
         var hit = best.Min();
         return float.IsPositiveInfinity(hit) ? null : hit;
+    }
+
+    /// <summary>
+    /// The distance along the ray to the nearest visible bead of a toolpath, or null
+    /// for a miss. <paramref name="direction"/> must be a unit vector.
+    /// </summary>
+    public static float? Raycast(ToolpathData toolpath, ToolpathView view, Vector3 origin, Vector3 direction, Plane? keep = null)
+    {
+        var points = toolpath.Points;
+        var best = float.PositiveInfinity;
+        var gate = new Lock();
+        foreach (var (first, count) in toolpath.VisibleRuns(view.Limit, view.OnlyTop))
+        {
+            Parallel.For(0, (count + ChunkTriangles - 1) / ChunkTriangles, chunk =>
+            {
+                var nearest = float.PositiveInfinity;
+                var start = first + (chunk * ChunkTriangles);
+                var end = Math.Min(first + count, start + ChunkTriangles);
+                for (var i = Math.Max(start, 1); i < end; i++)
+                {
+                    ref readonly var point = ref points[i];
+                    if (!point.IsDrawn || !view.Shows(point.Role))
+                    {
+                        continue;
+                    }
+
+                    var down = new Vector3(0, 0, point.Height * 0.5f);
+                    var t = Approach(origin, direction, points[i - 1].Position - down, point.Position - down, out var distance);
+                    if (t > 0 && t < nearest && distance <= MathF.Max(point.Width, point.Height) * 0.5f &&
+                        (keep is not { } plane || Plane.DotCoordinate(plane, origin + (direction * t)) >= -1e-4f))
+                    {
+                        nearest = t;
+                    }
+                }
+
+                lock (gate)
+                {
+                    best = MathF.Min(best, nearest);
+                }
+            });
+        }
+
+        return float.IsPositiveInfinity(best) ? null : best;
+    }
+
+    /// <summary>Where along the ray it comes closest to the segment from <paramref name="a"/> to <paramref name="b"/>, and how close.</summary>
+    private static float Approach(Vector3 origin, Vector3 direction, Vector3 a, Vector3 b, out float distance)
+    {
+        var segment = b - a;
+        var offset = origin - a;
+        var along = Vector3.Dot(direction, segment);
+        var lengthSquared = segment.LengthSquared();
+        var fromRay = Vector3.Dot(direction, offset);
+        var fromSegment = Vector3.Dot(segment, offset);
+        var determinant = lengthSquared - (along * along);
+        var s = determinant > 1e-9f * lengthSquared ? (fromSegment - (along * fromRay)) / determinant : 0;
+        s = Math.Clamp(s, 0, 1);
+        var closest = a + (segment * s);
+        var t = Vector3.Dot(closest - origin, direction);
+        distance = Vector3.Distance(origin + (direction * t), closest);
+        return t;
     }
 
     /// <summary>Möller–Trumbore, two-sided.</summary>

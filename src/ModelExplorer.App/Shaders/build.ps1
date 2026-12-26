@@ -12,6 +12,8 @@ $shaders = @(
     @('mesh.hlsl', 'vs_main', 'vs_5_0', 'MeshVs'),
     @('mesh.hlsl', 'ps_main', 'ps_5_0', 'MeshPs'),
     @('mesh.hlsl', 'ps_overlay', 'ps_5_0', 'MeshOverlayPs'),
+    @('toolpath.hlsl', 'vs_toolpath', 'vs_5_0', 'ToolpathVs'),
+    @('toolpath.hlsl', 'ps_toolpath', 'ps_5_0', 'ToolpathPs'),
     @('line.hlsl', 'vs_main', 'vs_5_0', 'LineVs'),
     @('line.hlsl', 'ps_main', 'ps_5_0', 'LinePs'),
     @('composite.hlsl', 'vs_fullscreen', 'vs_5_0', 'CompositeVs'),

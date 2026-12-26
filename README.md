@@ -1,6 +1,6 @@
 # 3D Model Explorer
 
-A fast, local-first Windows application for indexing, searching, previewing, and inspecting STL and 3MF files.
+A fast, local-first Windows application for indexing, searching, previewing, and inspecting STL, 3MF, STEP and G-code files.
 
 > **AI-assisted development:** 3D Model Explorer was developed with substantial assistance from generative-AI coding tools. A human maintainer directed the work, reviewed the results, and owns the release decisions. See [AI-Assisted Development](AI_ASSISTED_DEVELOPMENT.md) for the full disclosure.
 
@@ -10,9 +10,9 @@ Download the latest `3DModelExplorer-*-win-x64.zip` from [GitHub Releases](https
 
 1. Extract the entire ZIP into a folder.
 2. Run `ModelExplorer.exe`.
-3. Add one or more folders containing STL or 3MF files.
+3. Add one or more folders containing STL, 3MF, STEP or G-code files.
 
-The release is a native executable with four small native libraries beside it; no .NET installation is required. The executable is not currently code-signed; Windows SmartScreen may show an unrecognized-app warning on first launch.
+The release is a native executable with four small native libraries and the STEP converter beside it; no .NET installation is required. The executable is not currently code-signed; Windows SmartScreen may show an unrecognized-app warning on first launch.
 
 ## Requirements
 
@@ -26,6 +26,8 @@ The release is a native executable with four small native libraries beside it; n
 - Fast recursive indexing of local folders and network shares
 - Binary and ASCII STL support
 - 3MF support, including build transforms, components, and unit conversion
+- STEP support (`.step`, `.stp`) through OpenCASCADE, with smooth, exact surface normals; each file is converted once and then opens at once
+- G-code preview (`.gcode`, `.gco`): every printed line in the colour of its type, with a layer slider, for files from PrusaSlicer, OrcaSlicer, Bambu Studio, Cura, Simplify3D and others
 - Instant in-memory search with folder, format, size, and sorting controls
 - Thumbnail grid and details list that draw only what is in view, with a persistent thumbnail cache
 - Every selected model is shown at once, arranged automatically — no layout to pick
@@ -60,6 +62,8 @@ All model parsing, indexing, thumbnails, and search data stay on the local compu
 | Overlay / deviation heatmap | `O` / `H` (press again for side by side) |
 | Toggle bounding box, build plate, cutting plane | `B`, `P`, `C` |
 | Lighting and appearance | `A` |
+| G-code layers and line types | `G` |
+| One layer down / up | `,` / `.` (with Shift: ten) |
 | Keep the view when models change | `L` |
 | Hide or show the panels | `Tab` |
 | Open models directly | `Ctrl+O`, or drop files on the window (with Ctrl: add them) |
@@ -83,10 +87,25 @@ The comparison samples each triangle at its three vertices and face centre, and 
 
 The **cutting plane** applies to every pane, placed relative to each model's own centre, so it takes the same section through every variant being compared. Turn it with the rings of the handle in the active pane and move it with its arrow, or use the Cut plane window's axis buttons and offset slider. While the plane moves, the GPU shows a preview; once it is still, each model is replaced by a real capped mesh.
 
+## G-code
+
+A print is shown as the lines the printer lays down, coloured by what the slicer says they are for: walls, infill, support and so on. The **Layers** window steps through it with a slider, shows a single layer, and hides line types. The slider sets a height, not a layer number, so two prints sliced differently are always shown up to the same point.
+
+Layers, line types and widths come from the slicer's comments. Where they are missing, layers follow from the height of the moves and widths from the amount of filament. The dimensions are those of the printed object, without skirt, prime tower and purge lines; the build plate is drawn where the printer has it. A program that extrudes nothing, for a laser or a plotter, shows its working moves.
+
+The cutting plane works on prints too and shows their inside. Deviation needs surfaces, which G-code does not have, so prints are left out of it.
+
+## STEP
+
+STEP files hold exact surfaces, which have to be turned into triangles before they can be drawn. A separate program, `stepmesh.exe`, does that with [OpenCASCADE](https://github.com/Open-Cascade-SAS/OCCT) the first time a file is opened: most parts take around a second, large assemblies up to half a minute. The result is kept under `%LOCALAPPDATA%\ModelExplorer\meshes` (at most 1 GB, the least recently used go first), so the next opening takes milliseconds. *File > Clear thumbnails and converted STEP files* empties it.
+
+The triangles stay within 0.02 % of the model's size of the exact surface. Units are converted to millimetres. Colours and part names are not read.
+
 ## Known limitations
 
 - Windows x64 only; there are no macOS or Linux builds.
-- STL and 3MF are the only supported model formats. STEP and other CAD formats are being researched; see the [plan](PLAN.md).
+- Other CAD formats, such as IGES, are not supported. A STEP assembly whose parts are in files of their own shows nothing; open the parts.
+- Binary G-code (`.bgcode`) and the G-code inside sliced 3MF files (`.gcode.3mf`) are not read.
 - Folder changes require a manual rescan; live filesystem watching is not implemented yet.
 - Cutting an open or non-manifold mesh may leave uncapped contours. The pane reports when this happens.
 - The release is portable and unsigned; there is no installer or automatic updater.
@@ -103,6 +122,19 @@ dotnet run --project src/ModelExplorer.App
 ```
 
 The compiled shaders are checked in (`src/ModelExplorer.App/Render/Shaders.g.cs`). When the Windows SDK is installed, the build compiles them again whenever a file in `src/ModelExplorer.App/Shaders` changes.
+
+### The STEP converter
+
+`stepmesh.exe` is a small C++ program around OpenCASCADE. Everything else builds and runs without it; STEP files then report that it is missing. To build it, install the Visual Studio 2022 Build Tools with "Desktop development with C++" and CMake, then run once:
+
+```powershell
+./native/build-occt.ps1       # downloads and compiles OpenCASCADE: ten to twenty minutes, 2 GB
+./native/build-stepmesh.ps1   # a few seconds
+```
+
+The next build of the application copies it to where it belongs.
+
+### Release
 
 The release is compiled ahead of time to native code, which additionally needs the MSVC linker (Visual Studio or Build Tools with "Desktop development with C++"). To create the same ZIP used for GitHub Releases:
 

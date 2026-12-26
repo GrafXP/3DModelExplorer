@@ -17,6 +17,8 @@ internal sealed unsafe partial class MainWindow
     private bool _layoutChecked;
     private bool _resetLayout;
     private bool _showAppearance;
+    private bool _showLayers = true;
+    private int _toolbarHeight;
     private bool _showKeys;
     private bool _showAbout;
 
@@ -67,6 +69,8 @@ internal sealed unsafe partial class MainWindow
             ? new PaneRect(0, 0, (int)viewport.WorkSize.X, (int)viewport.WorkSize.Y)
             : new PaneRect((int)central.Pos.X, (int)central.Pos.Y, (int)central.Size.X, (int)central.Size.Y);
         var toolbar = DrawViewToolbar(area);
+        var settled = toolbar == _toolbarHeight;
+        _toolbarHeight = toolbar;
         LayoutPanes(area with { Y = area.Y + toolbar, Height = Math.Max(1, area.Height - toolbar) });
         DrawPaneOverlays();
 
@@ -78,6 +82,12 @@ internal sealed unsafe partial class MainWindow
         if (_workspace.CutEnabled)
         {
             DrawCutWindow();
+        }
+
+        // Not before the toolbar has its height: the window would open on top of it.
+        if (_showLayers && settled && ActiveToolpath() is { } toolpath)
+        {
+            DrawLayersWindow(toolpath);
         }
 
         if (_showKeys)
@@ -132,7 +142,7 @@ internal sealed unsafe partial class MainWindow
                 _ = _library.RescanAsync();
             }
 
-            if (ImGui.MenuItem("Clear thumbnail cache", string.Empty, false, _thumbs is not null))
+            if (ImGui.MenuItem("Clear thumbnails and converted STEP files", string.Empty, false, _thumbs is not null))
             {
                 ClearThumbnails();
             }
@@ -177,6 +187,7 @@ internal sealed unsafe partial class MainWindow
             MenuToggle("Bounding box", "B", _workspace.ShowBoundingBox, value => _workspace.ShowBoundingBox = value);
             MenuToggle("Build plate", "P", _workspace.ShowBuildPlate, value => _workspace.ShowBuildPlate = value);
             MenuToggle("Cut plane", "C", _workspace.CutEnabled, value => _workspace.CutEnabled = value);
+            ImGui.MenuItem("G-code layers", "G", ref _showLayers);
             ImGui.MenuItem("Lighting and appearance", "A", ref _showAppearance);
             ImGui.Separator();
             MenuToggle("Linked cameras", string.Empty, _workspace.SyncCameras, value => _workspace.SyncCameras = value);
@@ -251,6 +262,11 @@ internal sealed unsafe partial class MainWindow
             Toggle("Cut", _workspace.CutEnabled, "Cut every model with one freely rotatable plane (C)", value => _workspace.CutEnabled = value);
             ImGui.SameLine();
             Toggle("Look", _showAppearance, "Lighting, shading and model colour (A)", value => _showAppearance = value);
+            if (ActiveToolpath() is not null)
+            {
+                ImGui.SameLine();
+                Toggle("Layers", _showLayers, "Step through a print's layers and choose the types of line shown (G)", value => _showLayers = value);
+            }
 
             ImGui.SameLine();
             ImGui.TextDisabled("|");
@@ -449,8 +465,14 @@ internal sealed unsafe partial class MainWindow
                 if (model.IsLoaded && model.Mesh is { } mesh)
                 {
                     ImGui.SameLine();
-                    var upload = model.Gpu is Render.GpuMesh gpuMesh ? $"  ·  upload {gpuMesh.UploadTime.TotalMilliseconds:N0} ms" : string.Empty;
-                    ImGui.TextDisabled($"·  {mesh.TriangleCount:N0} triangles  ·  parse {model.ParseTime.TotalMilliseconds:N0} ms{upload}");
+                    var upload = model.Gpu switch
+                    {
+                        Render.GpuMesh gpuMesh => $"  ·  upload {gpuMesh.UploadTime.TotalMilliseconds:N0} ms",
+                        Render.GpuToolpath gpuToolpath => $"  ·  upload {gpuToolpath.UploadTime.TotalMilliseconds:N0} ms",
+                        _ => string.Empty,
+                    };
+                    var content = mesh.Toolpath is { } toolpath ? $"{toolpath.MoveCount:N0} lines" : $"{mesh.TriangleCount:N0} triangles";
+                    ImGui.TextDisabled($"·  {content}  ·  parse {model.ParseTime.TotalMilliseconds:N0} ms{upload}");
                 }
             }
             else
@@ -500,6 +522,8 @@ internal sealed unsafe partial class MainWindow
                 ("1 – 9", "Make that pane the active one"),
                 ("O, H", "Overlay, deviation heatmap (again: side by side)"),
                 ("B, P, C, A", "Bounding box, build plate, cut plane, appearance"),
+                ("G", "G-code layers: slider and line types"),
+                (",  .", "One layer down, up (with Shift: ten)"),
                 ("L", "Keep the view when the models change"),
                 ("Tab", "Hide or show the panels"),
                 ("Ctrl+O", "Open models; drop files to open them (with Ctrl: add them)"),
@@ -531,7 +555,7 @@ internal sealed unsafe partial class MainWindow
         {
             var version = typeof(MainWindow).Assembly.GetName().Version;
             ImGui.TextUnformatted($"3D Model Explorer {version?.ToString(3)}");
-            ImGui.TextDisabled("A fast, local-first viewer and library for STL and 3MF files.");
+            ImGui.TextDisabled("A fast, local-first viewer and library for STL, 3MF, STEP and G-code files.");
             ImGui.Spacing();
             ImGui.TextDisabled($"Graphics: {_gpu?.AdapterName}{(_gpu?.IsSoftware == true ? " (software)" : string.Empty)}");
             ImGui.TextDisabled($"Models in memory: {_cache.Count} · {_cache.Bytes / 1048576.0:N0} MB");
@@ -591,7 +615,7 @@ internal sealed unsafe partial class MainWindow
         {
             if (folders.Count == 0)
             {
-                Notice("Only STL and 3MF files can be opened.");
+                Notice("Only STL, 3MF, STEP and G-code files can be opened.");
             }
 
             return;
@@ -626,7 +650,7 @@ internal sealed unsafe partial class MainWindow
         }
 
         UiTasks.Then(_thumbs.ClearCacheAsync(), removed =>
-            _library.ReportStatus(removed == 1 ? "Cleared 1 cached thumbnail" : $"Cleared {removed:N0} cached thumbnails"));
+            _library.ReportStatus($"Cleared {removed.Thumbnails:N0} thumbnail{(removed.Thumbnails == 1 ? string.Empty : "s")} and {removed.Meshes:N0} converted STEP file{(removed.Meshes == 1 ? string.Empty : "s")}"));
     }
 
     private void OnKeyDown(VIRTUAL_KEY key, bool shift, bool control)
@@ -699,6 +723,15 @@ internal sealed unsafe partial class MainWindow
                 break;
             case VIRTUAL_KEY.VK_A:
                 _showAppearance = !_showAppearance;
+                break;
+            case VIRTUAL_KEY.VK_G:
+                _showLayers = !_showLayers;
+                break;
+            case VIRTUAL_KEY.VK_OEM_COMMA:
+                StepLayer(shift ? -10 : -1);
+                break;
+            case VIRTUAL_KEY.VK_OEM_PERIOD:
+                StepLayer(shift ? 10 : 1);
                 break;
             case VIRTUAL_KEY.VK_L:
                 _workspace.KeepView = !_workspace.KeepView;

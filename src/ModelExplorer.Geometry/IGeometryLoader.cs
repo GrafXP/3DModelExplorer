@@ -5,8 +5,7 @@ namespace ModelExplorer.Geometry;
 /// </summary>
 /// <remarks>
 /// Everything downstream — the viewer, the thumbnail renderer, the indexer —
-/// talks to this interface rather than to a specific format. Adding STEP later
-/// means adding one implementation and registering it; nothing else changes.
+/// talks to this interface rather than to a specific format.
 /// </remarks>
 public interface IGeometryLoader
 {
@@ -18,6 +17,12 @@ public interface IGeometryLoader
     /// <see cref="Load"/> still validates the actual content.
     /// </summary>
     bool CanLoad(string path);
+
+    /// <summary>
+    /// Whether loading typically takes seconds rather than milliseconds. Work done
+    /// ahead of being asked for, such as thumbnails, runs only a few of these at once.
+    /// </summary>
+    bool IsSlow => false;
 
     /// <summary>
     /// Reads the file into a mesh.

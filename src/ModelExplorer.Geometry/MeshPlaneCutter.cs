@@ -58,6 +58,7 @@ public static class MeshPlaneCutter
         var contourSegments = new List<Segment>();
 
         Span<Vector3> triangle = stackalloc Vector3[3];
+        Span<Vector3> cornerNormals = stackalloc Vector3[3];
         Span<float> distances = stackalloc float[3];
         var clipped = new List<Vector3>(4);
 
@@ -77,6 +78,7 @@ public static class MeshPlaneCutter
                 }
 
                 triangle[corner] = source.Positions[sourceIndex];
+                cornerNormals[corner] = source.Normals[sourceIndex];
                 distances[corner] = SignedDistance(normalizedPlane, triangle[corner]);
             }
 
@@ -88,9 +90,14 @@ public static class MeshPlaneCutter
                 continue;
             }
 
+            // STEP surfaces carry their exact normals, which a cut must not flatten.
+            var smooth = cornerNormals[0] != cornerNormals[1] || cornerNormals[0] != cornerNormals[2];
             for (var i = 1; i + 1 < clipped.Count; i++)
             {
-                AddTriangle(positions, normals, indices, clipped[0], clipped[i], clipped[i + 1]);
+                if (AddTriangle(positions, normals, indices, clipped[0], clipped[i], clipped[i + 1]) && smooth)
+                {
+                    InterpolateNormals(triangle, cornerNormals, positions, normals);
+                }
             }
         }
 
@@ -700,6 +707,42 @@ public static class MeshPlaneCutter
         indices.Add(start + 1);
         indices.Add(start + 2);
         return true;
+    }
+
+    /// <summary>
+    /// Gives the triangle added last the normals of the source triangle it is a part of,
+    /// weighted by where its corners lie in that.
+    /// </summary>
+    private static void InterpolateNormals(
+        ReadOnlySpan<Vector3> triangle,
+        ReadOnlySpan<Vector3> cornerNormals,
+        List<Vector3> positions,
+        List<Vector3> normals)
+    {
+        var edge1 = triangle[1] - triangle[0];
+        var edge2 = triangle[2] - triangle[0];
+        var d11 = Vector3.Dot(edge1, edge1);
+        var d12 = Vector3.Dot(edge1, edge2);
+        var d22 = Vector3.Dot(edge2, edge2);
+        var determinant = (d11 * d22) - (d12 * d12);
+        if (MathF.Abs(determinant) <= float.Epsilon)
+        {
+            return;
+        }
+
+        for (var i = positions.Count - 3; i < positions.Count; i++)
+        {
+            var offset = positions[i] - triangle[0];
+            var p1 = Vector3.Dot(offset, edge1);
+            var p2 = Vector3.Dot(offset, edge2);
+            var u = ((d22 * p1) - (d12 * p2)) / determinant;
+            var v = ((d11 * p2) - (d12 * p1)) / determinant;
+            var normal = (cornerNormals[0] * (1 - u - v)) + (cornerNormals[1] * u) + (cornerNormals[2] * v);
+            if (normal.LengthSquared() > 1e-12f)
+            {
+                normals[i] = Vector3.Normalize(normal);
+            }
+        }
     }
 
     private static BoundingBox CalculateBounds(IReadOnlyList<Vector3> positions)

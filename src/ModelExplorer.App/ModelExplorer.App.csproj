@@ -41,6 +41,13 @@
     <NativeLibrary Include="dwmapi.lib" />
   </ItemGroup>
 
+  <!-- The STEP converter, a program of its own (native\build-occt.ps1, then
+       native\build-stepmesh.ps1). Without it everything else still builds and works. -->
+  <ItemGroup>
+    <None Include="..\..\native\stepmesh\bin\stepmesh.exe" Link="stepmesh.exe" Condition="Exists('..\..\native\stepmesh\bin\stepmesh.exe')"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
   <!-- The compiled shaders are checked in (Render\Shaders.g.cs), so building needs
        nothing beyond the .NET SDK. Where the Windows SDK's fxc is installed, they
        are compiled again whenever a shader source is newer. -->
