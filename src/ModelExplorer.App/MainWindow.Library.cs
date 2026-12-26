@@ -582,6 +582,12 @@ internal sealed unsafe partial class MainWindow
                 }
             }
 
+            if (ImGui.MenuItem("Compare with the previous version"))
+            {
+                var path = file.FullPath;
+                _deferred = () => CompareWithPrevious(path);
+            }
+
             if (ImGui.MenuItem("Open in Explorer", "Ctrl+E"))
             {
                 Notice(ShellActions.Reveal(file.FullPath));

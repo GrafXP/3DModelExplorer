@@ -41,6 +41,9 @@ public sealed class GeometryLoaderRegistry
 
     public bool IsSupported(string path) => _loaders.Any(l => l.CanLoad(path));
 
+    /// <summary>Whether a file is a print, which has lines and no surface.</summary>
+    public bool IsPrint(string path) => _loaders.Any(l => l is GcodeLoader && l.CanLoad(path));
+
     /// <inheritdoc cref="IGeometryLoader.IsSlow"/>
     public bool IsSlow(string path) => _loaders.Any(l => l.IsSlow && l.CanLoad(path));
 

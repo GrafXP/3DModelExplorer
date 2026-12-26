@@ -209,7 +209,13 @@ internal sealed unsafe class GraphicsDevice : IDisposable
     {
         var viewport = new D3D11_VIEWPORT { TopLeftX = x, TopLeftY = y, Width = Math.Max(1, width), Height = Math.Max(1, height), MaxDepth = 1 };
         Context->RSSetViewports(1, &viewport);
-        var scissor = new RECT { left = x, top = y, right = x + width, bottom = y + height };
+        SetScissor(x, y, width, height);
+    }
+
+    /// <summary>Limits drawing further, without changing what clip space spans.</summary>
+    public void SetScissor(int x, int y, int width, int height)
+    {
+        var scissor = new RECT { left = x, top = y, right = x + Math.Max(0, width), bottom = y + Math.Max(0, height) };
         Context->RSSetScissorRects(1, &scissor);
     }
 

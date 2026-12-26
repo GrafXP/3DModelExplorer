@@ -90,16 +90,3 @@ public class MeshPickingTests
         Assert.Null(MeshPicking.Raycast(MeshData.Empty, Vector3.Zero, Vector3.UnitX));
     }
 }
-
-public class HeatmapScaleTests
-{
-    [Fact]
-    public void TheScaleRunsFromGreenThroughYellowToRed()
-    {
-        Assert.Equal(HeatmapScale.Within, HeatmapScale.Color(0, 0.1f, 2));
-        Assert.Equal(HeatmapScale.Within, HeatmapScale.Color(0.1f, 0.1f, 2));
-        Assert.InRange(Vector3.Distance(HeatmapScale.Middle, HeatmapScale.Color(1.05f, 0.1f, 2)), 0, 1e-5f);
-        Assert.Equal(HeatmapScale.Worst, HeatmapScale.Color(2, 0.1f, 2));
-        Assert.Equal(HeatmapScale.Worst, HeatmapScale.Color(9, 0.1f, 2));
-    }
-}

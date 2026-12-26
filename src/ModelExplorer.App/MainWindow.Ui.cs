@@ -1,5 +1,6 @@
 using System.Numerics;
 using Hexa.NET.ImGui;
+using ModelExplorer.App.Render;
 using ModelExplorer.App.Shell;
 using ModelExplorer.Core.Viewing;
 using Windows.Win32;
@@ -19,6 +20,8 @@ internal sealed unsafe partial class MainWindow
     private bool _showAppearance;
     private bool _showLayers = true;
     private int _toolbarHeight;
+    private bool _showNumbers;
+    private bool _autoBlink;
     private bool _showKeys;
     private bool _showAbout;
 
@@ -88,6 +91,16 @@ internal sealed unsafe partial class MainWindow
         if (_showLayers && settled && ActiveToolpath() is { } toolpath)
         {
             DrawLayersWindow(toolpath);
+        }
+
+        if (settled && _workspace.Differences is { Result.Changes.Count: > 0 } differences)
+        {
+            DrawChangesWindow(differences);
+        }
+
+        if (settled && _showNumbers && _workspace.Count > 0)
+        {
+            DrawNumbersWindow();
         }
 
         if (_showKeys)
@@ -191,7 +204,6 @@ internal sealed unsafe partial class MainWindow
             ImGui.MenuItem("Lighting and appearance", "A", ref _showAppearance);
             ImGui.Separator();
             MenuToggle("Linked cameras", string.Empty, _workspace.SyncCameras, value => _workspace.SyncCameras = value);
-            MenuToggle("Align centers", string.Empty, _workspace.AlignCenters, value => _workspace.AlignCenters = value);
             MenuToggle("Keep the view when models change", "L", _workspace.KeepView, value => _workspace.KeepView = value);
             ImGui.Separator();
             if (ImGui.MenuItem("Fullscreen", "F11", _fullscreen))
@@ -206,7 +218,24 @@ internal sealed unsafe partial class MainWindow
         {
             ModeItem("Side by side", string.Empty, CompareMode.Separate);
             ModeItem("Overlay", "O", CompareMode.Overlay);
-            ModeItem("Deviation heatmap", "H", CompareMode.Deviation);
+            ModeItem("Differences only", "D", CompareMode.Differences);
+            ModeItem("Swipe", "S", CompareMode.Swipe);
+            ModeItem("Blink", "Space", CompareMode.Blink);
+            ImGui.Separator();
+            foreach (var (align, label, _) in Alignments)
+            {
+                if (ImGui.MenuItem($"Align: {label}", string.Empty, _workspace.Align == align))
+                {
+                    _workspace.Align = align;
+                }
+            }
+
+            ImGui.Separator();
+            ImGui.MenuItem("Numbers", "M", ref _showNumbers);
+            if (ImGui.MenuItem("Compare with the previous version", "V", false, _workspace.Count > 0))
+            {
+                _deferred = CompareWithPrevious;
+            }
             ImGui.EndMenu();
         }
 
@@ -275,26 +304,30 @@ internal sealed unsafe partial class MainWindow
             ImGui.SameLine();
             ModeButton("Overlay", CompareMode.Overlay, "All models in one pane, each in its own colour (O)");
             ImGui.SameLine();
-            ModeButton("Deviation", CompareMode.Deviation, "Colour each model by its distance from the active one (H)");
+            ModeButton("Differences", CompareMode.Differences, "Only what one of two models has and the other does not (D)");
+            ImGui.SameLine();
+            ModeButton("Swipe", CompareMode.Swipe, "Two models in one place, with a line to drag between them (S)");
+            ImGui.SameLine();
+            ModeButton("Blink", CompareMode.Blink, "One model after the other in the same place: what changes jumps out (Space)");
+            ImGui.SameLine();
+            Toggle("Numbers", _showNumbers, "Size, volume, surface and more side by side (M)", value => _showNumbers = value);
 
             ImGui.SameLine();
             ImGui.TextDisabled("|");
             ImGui.SameLine();
-            var linked = _workspace.SyncCameras;
-            if (ImGui.Checkbox("Linked", ref linked))
+            if (!_workspace.IsSinglePane)
             {
-                _workspace.SyncCameras = linked;
+                var linked = _workspace.SyncCameras;
+                if (ImGui.Checkbox("Linked", ref linked))
+                {
+                    _workspace.SyncCameras = linked;
+                }
+
+                ImGui.SetItemTooltip("Turn, pan and zoom every pane together");
+                ImGui.SameLine();
             }
 
-            ImGui.SetItemTooltip("Turn, pan and zoom every pane together");
-            ImGui.SameLine();
-            var align = _workspace.AlignCenters;
-            if (ImGui.Checkbox("Align centers", ref align))
-            {
-                _workspace.AlignCenters = align;
-            }
-
-            ImGui.SetItemTooltip("Put the bounding-box centres on top of each other. Scale and orientation are kept.");
+            DrawAlignment();
             ImGui.SameLine();
             var keep = _workspace.KeepView;
             if (ImGui.Checkbox("Keep view", ref keep))
@@ -326,9 +359,9 @@ internal sealed unsafe partial class MainWindow
             {
                 DrawOverlayControls();
             }
-            else if (_workspace.Mode == CompareMode.Deviation)
+            else if (_workspace.Mode is CompareMode.Differences or CompareMode.Swipe or CompareMode.Blink)
             {
-                DrawDeviationControls();
+                DrawPairControls();
             }
 
             height = ImGui.GetWindowHeight();
@@ -393,56 +426,178 @@ internal sealed unsafe partial class MainWindow
         }
     }
 
-    /// <summary>The tolerance, the colour scale it sets, and how far the measurement has got.</summary>
-    private void DrawDeviationControls()
+    private static readonly (ModelAlign Align, string Label, string Tooltip)[] Alignments =
+    [
+        (ModelAlign.AsInFiles, "as in the files", "Every model where its file puts it."),
+        (ModelAlign.Centers, "centers", "The middles of the bounding boxes on top of each other. For models of the same size."),
+        (ModelAlign.BestMatch, "best match", "Each model moved to where most of its surface lies on the first one's. For versions of a part that are not in the same place in their files."),
+    ];
+
+    private void DrawAlignment()
     {
-        if (_workspace.Count < 2)
+        ImGui.SetNextItemWidth(150 * Scale);
+        if (ImGui.BeginCombo("##align", $"Align: {Alignments[(int)_workspace.Align].Label}"))
         {
-            ImGui.TextDisabled("Select two or more models to measure how far their surfaces are apart.");
+            foreach (var (align, label, tooltip) in Alignments)
+            {
+                if (ImGui.Selectable(label, align == _workspace.Align))
+                {
+                    _workspace.Align = align;
+                }
+
+                ImGui.SetItemTooltip(tooltip);
+            }
+
+            ImGui.EndCombo();
+        }
+
+        ImGui.SetItemTooltip("Where models are drawn that are compared. They are moved only, never turned or scaled.");
+    }
+
+    /// <summary>The second row of the toolbar in the views for two: which two, and what belongs to the view.</summary>
+    private void DrawPairControls()
+    {
+        if (_workspace.Pair is not var (before, after))
+        {
+            ImGui.TextDisabled("Select two models to compare them, or press V to compare this one with its previous version.");
             return;
         }
 
-        ImGui.TextUnformatted("Tolerance");
+        if (_workspace.Mode == CompareMode.Blink)
+        {
+            if (ImGui.Button("Next"))
+            {
+                Blink();
+            }
+
+            ImGui.SetItemTooltip("Show the next model in the same place (Space)");
+            ImGui.SameLine();
+            ImGui.Checkbox("By itself", ref _autoBlink);
+            ImGui.SetItemTooltip("Change between the models without a key");
+            return;
+        }
+
+        if (_workspace.Count > 2)
+        {
+            PickModel("##before", before);
+            ImGui.SameLine();
+        }
+
+        if (ImGui.Button("Swap"))
+        {
+            _workspace.SwapPair();
+        }
+
+        ImGui.SetItemTooltip("Make the one before the one after (X)");
         ImGui.SameLine();
-        ImGui.SetNextItemWidth(90 * Scale);
+        if (_workspace.Count > 2)
+        {
+            PickModel("##after", after);
+            ImGui.SameLine();
+        }
+
+        if (_workspace.Mode != CompareMode.Differences)
+        {
+            ImGui.NewLine();
+            return;
+        }
+
+        ImGui.SetNextItemWidth(125 * Scale);
         var tolerance = _workspace.Tolerance;
         if (ImGui.InputFloat("##tolerance", ref tolerance, 0.01f, 0.1f, "%.3f mm"))
         {
             _workspace.Tolerance = tolerance;
         }
 
-        ImGui.SetItemTooltip("Distances within this are green");
+        ImGui.SetItemTooltip("Tolerance: what is closer together than this counts as the same");
         ImGui.SameLine();
-
-        // The scale itself: green, then yellow through red to the largest deviation.
-        var maximum = _workspace.DeviationMaximum;
-        ImGui.TextUnformatted($"≤ {_workspace.Tolerance:G4} mm");
+        ColoredCheck("Added", SceneRenderer.AddedColor, _workspace.ShowAdded, value => _workspace.ShowAdded = value);
         ImGui.SameLine();
-        var draw = ImGui.GetWindowDrawList();
-        var at = ImGui.GetCursorScreenPos();
-        var size = new Vector2(140 * Scale, ImGui.GetFrameHeight() * 0.6f);
-        var top = at with { Y = at.Y + ((ImGui.GetFrameHeight() - size.Y) / 2) };
-        uint within = ImGui.GetColorU32(new Vector4(HeatmapScale.Within, 1));
-        uint middle = ImGui.GetColorU32(new Vector4(HeatmapScale.Middle, 1));
-        uint worst = ImGui.GetColorU32(new Vector4(HeatmapScale.Worst, 1));
-        var half = size.X / 2;
-        draw.AddRectFilledMultiColor(top, top + new Vector2(half, size.Y), within, middle, middle, within);
-        draw.AddRectFilledMultiColor(top + new Vector2(half, 0), top + size, middle, worst, worst, middle);
-        ImGui.Dummy(new Vector2(size.X, ImGui.GetFrameHeight()));
+        ColoredCheck("Removed", SceneRenderer.RemovedColor, _workspace.ShowRemoved, value => _workspace.ShowRemoved = value);
         ImGui.SameLine();
-        ImGui.TextUnformatted($"{maximum:G4} mm");
-        ImGui.SameLine();
-        ImGui.TextDisabled(_workspace.IsComputingDeviation
-            ? "Measuring surface distances…"
-            : "Measured against the active model (blue frame). Click a pane to make it the reference.");
-        if (_workspace.IsComputingDeviation)
+        ImGui.SetNextItemWidth(130 * Scale);
+        var rest = _workspace.RestOpacity;
+        if (ImGui.SliderFloat("##rest", ref rest, 0, 0.6f, rest <= 0 ? "Differences only" : $"Rest {rest * 100:0}%%"))
         {
-            ImGui.SameLine();
-            if (ImGui.SmallButton("Cancel"))
-            {
-                _workspace.Mode = CompareMode.Separate;
-            }
+            _workspace.RestOpacity = rest;
         }
+
+        ImGui.SetItemTooltip("How much of the unchanged rest is seen. All the way to the left: nothing but the differences.");
+
+        void PickModel(string id, int current)
+        {
+            ImGui.SetNextItemWidth(180 * Scale);
+            if (ImGui.BeginCombo(id, _workspace.Requested(current)?.Name ?? string.Empty))
+            {
+                for (var i = 0; i < _workspace.Count; i++)
+                {
+                    if (ImGui.Selectable($"{_workspace.Requested(i)?.Name}##{i}", i == current) && i != current)
+                    {
+                        _workspace.SetPair(id == "##before" ? i : _workspace.Pair!.Value.Before, id == "##before" ? _workspace.Pair!.Value.After : i);
+                    }
+                }
+
+                ImGui.EndCombo();
+            }
+
+            ImGui.SetItemTooltip(id == "##before" ? "The version before" : "The version after");
+        }
+
+        void ColoredCheck(string label, Vector3 color, bool value, Action<bool> set)
+        {
+            ImGui.PushStyleColor(ImGuiCol.CheckMark, new Vector4(color, 1));
+            if (ImGui.Checkbox(label, ref value))
+            {
+                set(value);
+            }
+
+            ImGui.PopStyleColor();
+        }
+    }
+
+    /// <summary>Shows the next model in the same place, going into the blink view first if need be.</summary>
+    private void Blink()
+    {
+        if (_workspace.Count < 2)
+        {
+            return;
+        }
+
+        _workspace.Active = (_workspace.Active + 1) % _workspace.Count;
+        _workspace.Mode = CompareMode.Blink;
+        UpdateTitle();
+    }
+
+    /// <summary>
+    /// Shows a model together with the version before it, found by its name. Once more
+    /// goes another version back.
+    /// </summary>
+    private void CompareWithPrevious() => CompareWithPrevious(
+        _workspace is { Count: 2, IsSinglePane: true, Pair: var (before, _) } ? _workspace.Requested(before)?.Path : _workspace.Requested(_workspace.Active)?.Path);
+
+    private void CompareWithPrevious(string? path)
+    {
+        if (path is null)
+        {
+            return;
+        }
+
+        if (_library.PreviousVersion(path) is not { } previous)
+        {
+            Notice($"The library has no earlier version of {Path.GetFileName(path)}. Versions are told by names like \"Part v3\".");
+            return;
+        }
+
+        // Exports of different versions are often not in the same place.
+        _workspace.Align = ModelAlign.BestMatch;
+        OpenFiles([previous.FullPath, path], add: false);
+        _workspace.SetPair(0, 1);
+        if (_workspace.Mode is CompareMode.Separate or CompareMode.Overlay)
+        {
+            _workspace.Mode = _loaders.IsPrint(path) ? CompareMode.Swipe : CompareMode.Differences;
+        }
+
+        Notice($"{Path.GetFileName(path)} compared with {previous.Name}. V again goes one version further back.");
     }
 
     // ------------------------------------------------------------------ status bar
@@ -520,7 +675,11 @@ internal sealed unsafe partial class MainWindow
                 ("Double-click, F", "Fit"),
                 ("Click an axis end", "Look along that axis"),
                 ("1 – 9", "Make that pane the active one"),
-                ("O, H", "Overlay, deviation heatmap (again: side by side)"),
+                ("O, D, S", "Overlay, differences only, swipe (again: side by side)"),
+                ("Space", "Blink: the next model in the same place"),
+                ("V", "Compare with the previous version (again: one further back)"),
+                ("N, Shift+N", "Next difference, the one before"),
+                ("X, M", "Swap before and after, numbers side by side"),
                 ("B, P, C, A", "Bounding box, build plate, cut plane, appearance"),
                 ("G", "G-code layers: slider and line types"),
                 (",  .", "One layer down, up (with Shift: ten)"),
@@ -568,7 +727,7 @@ internal sealed unsafe partial class MainWindow
 
     private void Fit()
     {
-        if (!_workspace.SyncCameras && _workspace.Mode != CompareMode.Overlay)
+        if (!_workspace.SyncCameras && !_workspace.IsSinglePane)
         {
             _workspace.FitPane(_workspace.Active);
         }
@@ -688,8 +847,26 @@ internal sealed unsafe partial class MainWindow
             case VIRTUAL_KEY.VK_O:
                 _workspace.Mode = _workspace.Mode == CompareMode.Overlay ? CompareMode.Separate : CompareMode.Overlay;
                 break;
-            case VIRTUAL_KEY.VK_H:
-                _workspace.Mode = _workspace.Mode == CompareMode.Deviation ? CompareMode.Separate : CompareMode.Deviation;
+            case VIRTUAL_KEY.VK_D:
+                _workspace.Mode = _workspace.Mode == CompareMode.Differences ? CompareMode.Separate : CompareMode.Differences;
+                break;
+            case VIRTUAL_KEY.VK_S:
+                _workspace.Mode = _workspace.Mode == CompareMode.Swipe ? CompareMode.Separate : CompareMode.Swipe;
+                break;
+            case VIRTUAL_KEY.VK_SPACE:
+                Blink();
+                break;
+            case VIRTUAL_KEY.VK_X:
+                _workspace.SwapPair();
+                break;
+            case VIRTUAL_KEY.VK_N:
+                _workspace.StepChange(shift ? -1 : 1);
+                break;
+            case VIRTUAL_KEY.VK_M:
+                _showNumbers = !_showNumbers;
+                break;
+            case VIRTUAL_KEY.VK_V:
+                CompareWithPrevious();
                 break;
             case VIRTUAL_KEY.VK_F:
                 Fit();

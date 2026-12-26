@@ -27,7 +27,7 @@ public sealed class MeshData
 
     /// <summary>
     /// The printed lines of a G-code file; null for everything else. A toolpath has
-    /// no triangles, so what works on surfaces (solid cuts, deviation) skips it.
+    /// no triangles, so what works on surfaces (solid cuts, differences) skips it.
     /// </summary>
     public ToolpathData? Toolpath { get; init; }
 

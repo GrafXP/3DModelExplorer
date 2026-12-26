@@ -17,7 +17,7 @@ cbuffer Object : register(b1)
     float4 color;          // rgb: surface or line colour; a: opacity
     float4 edgeColor;      // rgb: colour of the edge overlay and the wireframe
     float4 clipPlane;      // model space; the half where dot(xyz, p) + w >= 0 is kept
-    float4 material;       // x: specular strength, y: shininess, z: tolerance (mm), w: top of the colour scale (mm)
+    float4 material;       // x: specular strength, y: shininess
     uint flags;            // see FLAG_*
     uint primitiveBase;    // triangles before this draw call, for meshes uploaded in chunks
     float2 paneOrigin;     // the pane's top-left corner in pixels (composite)
@@ -25,5 +25,4 @@ cbuffer Object : register(b1)
 
 static const uint FLAG_CLIP = 1;     // cut by clipPlane, back faces drawn as the cap
 static const uint FLAG_FLAT = 2;     // facet normals from screen derivatives
-static const uint FLAG_HEATMAP = 4;  // coloured per triangle by its deviation
 static const uint FLAG_UNLIT = 8;    // edgeColor as it is: edges and wireframe

@@ -21,6 +21,9 @@ public class SettingsTests
             ThumbnailSize = 200,
             SyncCameras = false,
             CompareMode = "Overlay",
+            Align = "BestMatch",
+            RestOpacity = 0,
+            ShowNumbers = true,
             Tolerance = 0.25f,
             BuildPlate = "Prusa MINI",
             ModelColor = "Coral",
@@ -39,11 +42,22 @@ public class SettingsTests
         Assert.Equal(200, loaded.ThumbnailSize);
         Assert.False(loaded.SyncCameras);
         Assert.Equal("Overlay", loaded.CompareMode);
+        Assert.Equal("BestMatch", loaded.Align);
+        Assert.Equal(0, loaded.RestOpacity);
+        Assert.True(loaded.ShowNumbers);
         Assert.Equal(0.25f, loaded.Tolerance);
         Assert.Equal("Prusa MINI", loaded.BuildPlate);
         Assert.Equal("Coral", loaded.ModelColor);
         Assert.Equal(0.7f, loaded.AmbientIntensity);
         Assert.True(loaded.RotateLight);
+    }
+
+    [Fact]
+    public void AligningCentresFromBeforeThereWereOtherWaysIsKept()
+    {
+        using var directory = new TempDirectory();
+        Assert.Equal("Centers", Settings.Load(directory.Write("on.json", """{ "AlignCenters": true }"""u8.ToArray())).Align);
+        Assert.Equal("AsInFiles", Settings.Load(directory.Write("off.json", """{ "AlignCenters": false }"""u8.ToArray())).Align);
     }
 
     [Fact]

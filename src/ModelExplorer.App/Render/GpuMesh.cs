@@ -1,7 +1,6 @@
 using System.Numerics;
 using ModelExplorer.Geometry;
 using Windows.Win32.Graphics.Direct3D11;
-using Windows.Win32.Graphics.Dxgi.Common;
 
 namespace ModelExplorer.App.Render;
 
@@ -143,7 +142,8 @@ internal sealed unsafe class GpuMesh : IDisposable
     private static ID3D11Buffer* CreateVertexBuffer(ID3D11Device* device, ReadOnlySpan<Vector3> values) =>
         CreateBuffer(device, MemoryMarshalBytes(values), D3D11_BIND_FLAG.D3D11_BIND_VERTEX_BUFFER);
 
-    internal static ID3D11Buffer* CreateBuffer(ID3D11Device* device, ReadOnlySpan<byte> data, D3D11_BIND_FLAG bind)
+    /// <param name="stride">Bytes per element if the shader reads it as a StructuredBuffer.</param>
+    internal static ID3D11Buffer* CreateBuffer(ID3D11Device* device, ReadOnlySpan<byte> data, D3D11_BIND_FLAG bind, int stride = 0)
     {
         if (data.IsEmpty)
         {
@@ -154,6 +154,12 @@ internal sealed unsafe class GpuMesh : IDisposable
         desc.ByteWidth = (uint)data.Length;
         desc.Usage = D3D11_USAGE.D3D11_USAGE_IMMUTABLE;
         desc.BindFlags = bind;
+        if (stride > 0)
+        {
+            desc.MiscFlags = D3D11_RESOURCE_MISC_FLAG.D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+            desc.StructureByteStride = (uint)stride;
+        }
+
         ID3D11Buffer* buffer;
         fixed (byte* bytes = data)
         {
@@ -187,55 +193,6 @@ internal sealed unsafe class GpuMesh : IDisposable
             {
                 Normals->Release();
             }
-        }
-    }
-}
-
-/// <summary>A float per triangle on the GPU, which the deviation view colours by.</summary>
-internal sealed unsafe class GpuDistances : IDisposable
-{
-    private ID3D11Buffer* _buffer;
-    private ID3D11ShaderResourceView* _view;
-
-    private GpuDistances(ID3D11Buffer* buffer, ID3D11ShaderResourceView* view)
-    {
-        _buffer = buffer;
-        _view = view;
-    }
-
-    public ID3D11ShaderResourceView* View => _view;
-
-    public static GpuDistances Create(ID3D11Device* device, float[] distances)
-    {
-        var buffer = GpuMesh.CreateBuffer(device, System.Runtime.InteropServices.MemoryMarshal.AsBytes(distances.AsSpan()),
-            D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE);
-        D3D11_SHADER_RESOURCE_VIEW_DESC desc = default;
-        desc.Format = DXGI_FORMAT.DXGI_FORMAT_R32_FLOAT;
-        desc.ViewDimension = Windows.Win32.Graphics.Direct3D.D3D_SRV_DIMENSION.D3D_SRV_DIMENSION_BUFFER;
-        desc.Anonymous.Buffer.Anonymous2.NumElements = (uint)distances.Length;
-        ID3D11ShaderResourceView* view;
-        var hr = device->CreateShaderResourceView((ID3D11Resource*)buffer, &desc, &view);
-        if (hr.Failed)
-        {
-            buffer->Release();
-            Hr.Check(hr, "CreateShaderResourceView");
-        }
-
-        return new GpuDistances(buffer, view);
-    }
-
-    public void Dispose()
-    {
-        if (_view != null)
-        {
-            _view->Release();
-            _view = null;
-        }
-
-        if (_buffer != null)
-        {
-            _buffer->Release();
-            _buffer = null;
         }
     }
 }

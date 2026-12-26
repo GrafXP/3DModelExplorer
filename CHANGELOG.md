@@ -21,8 +21,12 @@ All notable changes to 3D Model Explorer are documented here. The project follow
 - A progress bar for models that take longer to load, with the share done and the seconds so far.
 - After an update that opens more file types, library folders are scanned again by themselves.
 - Linked rotation, pan, zoom and picked pivots across all panes, with optional bounding-box centre alignment.
+- Differences mode: two models in one pane, showing only what was added or removed, decided for every pixel, in a faint ghost of the rest. A list of the changes with size, depth and volume, and keys to fly from one to the next.
+- Swipe mode, with a line to drag between two models, and Blink mode, one model after the other in the same place.
+- One key compares a model with its previous version, found in the library by its name.
+- A table of size, volume, surface, triangles, and for prints plastic, weight, path and layers, with the differences between models.
+- Models can be laid on top of each other by best match, not only by their centres.
 - Overlay mode: every shown model in one pane, in its own colour, with per-model opacity and order-independent transparency.
-- Deviation mode: every model coloured by its sampled surface distance from the active model, with adjustable tolerance; with two models, both directions are shown. Changing the tolerance recolours without recomputing.
 - Recently viewed models stay in memory, and the models next to the selection are loaded ahead, so stepping through the library is instant. The previous model stays on screen until the next can be drawn.
 - Keyboard navigation through the results, a click on the axis triad to look along an axis, and a key overview (F1).
 - Ctrl+drop adds files to what is shown; a dropped folder is added to the library.

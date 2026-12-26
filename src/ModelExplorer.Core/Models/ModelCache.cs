@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using ModelExplorer.Geometry;
+using ModelExplorer.Geometry.Compare;
 
 namespace ModelExplorer.Core.Models;
 
@@ -26,6 +27,9 @@ public sealed class LoadedModel
     public ModelState State { get; internal set; }
 
     public MeshData? Mesh { get; internal set; }
+
+    /// <summary>Volume, surface and the like. Null until loaded, or when there is nothing to measure.</summary>
+    public ModelMeasures? Measures { get; internal set; }
 
     /// <summary>Why the file could not be shown. Null unless <see cref="State"/> is Failed.</summary>
     public string? Error { get; internal set; }
@@ -283,19 +287,21 @@ public sealed class ModelCache : IDisposable
         var token = cancellation.Token;
         MeshData? mesh = null;
         IDisposable? gpu = null;
+        ModelMeasures? measures = null;
         string? error = null;
         TimeSpan parse = default, prepare = default;
         try
         {
-            (mesh, gpu, parse, prepare) = await Task.Run(() =>
+            (mesh, gpu, measures, parse, prepare) = await Task.Run(() =>
             {
                 var stopwatch = Stopwatch.StartNew();
                 var parsed = _load(entry.Path, token, new Reporter(this, entry));
                 var parseTime = stopwatch.Elapsed;
                 token.ThrowIfCancellationRequested();
+                var measured = parsed.IsEmpty ? null : ModelMeasures.Of(parsed, token);
                 stopwatch.Restart();
                 var prepared = !parsed.IsEmpty ? _prepare?.Invoke(parsed, token) : null;
-                return (parsed, prepared, parseTime, stopwatch.Elapsed);
+                return (parsed, prepared, measured, parseTime, stopwatch.Elapsed);
             }, token);
         }
         catch (OperationCanceledException)
@@ -330,6 +336,7 @@ public sealed class ModelCache : IDisposable
             {
                 entry.Mesh = mesh;
                 entry.Gpu = gpu;
+                entry.Measures = measures;
                 entry.ParseTime = parse;
                 entry.PrepareTime = prepare;
                 entry.State = ModelState.Loaded;
@@ -407,11 +414,11 @@ public sealed class ModelCache : IDisposable
     {
         private const long IntervalMilliseconds = 40;
 
-        private long _next = Environment.TickCount64 + (long)ProgressDelay.TotalMilliseconds;
+        private long _next;
 
         public void Report(float value)
         {
-            if (!model.Advance(value))
+            if (!model.Advance(value) || Stopwatch.GetElapsedTime(model.StartedAt) < ProgressDelay)
             {
                 return;
             }

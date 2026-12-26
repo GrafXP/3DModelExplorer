@@ -12,6 +12,7 @@ $shaders = @(
     @('mesh.hlsl', 'vs_main', 'vs_5_0', 'MeshVs'),
     @('mesh.hlsl', 'ps_main', 'ps_5_0', 'MeshPs'),
     @('mesh.hlsl', 'ps_overlay', 'ps_5_0', 'MeshOverlayPs'),
+    @('differences.hlsl', 'ps_differences', 'ps_5_0', 'DifferencesPs'),
     @('toolpath.hlsl', 'vs_toolpath', 'vs_5_0', 'ToolpathVs'),
     @('toolpath.hlsl', 'ps_toolpath', 'ps_5_0', 'ToolpathPs'),
     @('line.hlsl', 'vs_main', 'vs_5_0', 'LineVs'),
@@ -45,8 +46,8 @@ try {
     foreach ($s in $shaders) {
         $file, $entry, $profile, $name = $s
         $cso = Join-Path $temporary "$name.cso"
-        & $fxc.FullName /nologo /O3 /T $profile /E $entry /Fo $cso (Join-Path $root $file) | Out-Null
-        if ($LASTEXITCODE) { throw "fxc failed for $file $entry" }
+        $messages = & $fxc.FullName /nologo /O3 /T $profile /E $entry /Fo $cso (Join-Path $root $file) 2>&1
+        if ($LASTEXITCODE) { throw "fxc failed for $file $entry`n$($messages -join "`n")" }
         $bytes = [IO.File]::ReadAllBytes($cso)
         [void]$sb.Append("    public static System.ReadOnlySpan<byte> $name => [")
         [void]$sb.Append(($bytes -join ','))
