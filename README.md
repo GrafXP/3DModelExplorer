@@ -28,7 +28,7 @@ The release is a native executable with four small native libraries and the STEP
 - 3MF support, including build transforms, components, and unit conversion
 - STEP support (`.step`, `.stp`) through OpenCASCADE, with smooth, exact surface normals; each file is converted once and then opens at once
 - G-code preview (`.gcode`, `.gco`): every printed line in the colour of its type, with a layer slider, for files from PrusaSlicer, OrcaSlicer, Bambu Studio, Cura, Simplify3D and others
-- Instant in-memory search with folder, format, size, and sorting controls
+- Instant in-memory search with folder, file type, size, and sorting controls; file types can be combined
 - Thumbnail grid and details list that draw only what is in view, with a persistent thumbnail cache
 - Every selected model is shown at once, arranged automatically — no layout to pick
 - Recently viewed models stay in memory and the next model in the list is loaded ahead, so stepping through a library is instant

@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using ModelExplorer.Geometry;
 using ModelExplorer.Indexing;
 
 namespace ModelExplorer.Core.Library;
@@ -17,6 +18,8 @@ public sealed class ModelLibrary : IDisposable
     private const long Megabyte = 1024 * 1024;
 
     private readonly string[] _extensions;
+    private readonly HashSet<ModelFormat> _formatFilter = [];
+    private Dictionary<ModelFormat, int> _formatCounts = [];
     private readonly string _indexPath;
     private IndexService? _index;
     private ModelSearchIndex? _searchIndex;
@@ -25,23 +28,21 @@ public sealed class ModelLibrary : IDisposable
     private bool _suppressSearch;
 
     private string _searchText = string.Empty;
-    private ExtensionFilterOption _extensionFilter;
     private SizeFilterOption _sizeFilter;
     private SortOption _sort;
     private FolderNode? _selectedFolder;
 
+    /// <summary>With every extension a format of its own.</summary>
     public ModelLibrary(IReadOnlyList<string> extensions, string indexPath)
+        : this([.. extensions.Select(extension => new ModelFormat(extension.TrimStart('.').ToUpperInvariant(), [extension]))], indexPath)
     {
-        _extensions = [.. extensions];
-        _indexPath = indexPath;
+    }
 
-        ExtensionFilters =
-        [
-            new("All formats", null),
-            .. _extensions
-                .OrderBy(extension => extension, StringComparer.OrdinalIgnoreCase)
-                .Select(extension => new ExtensionFilterOption(extension.TrimStart('.').ToUpperInvariant(), extension)),
-        ];
+    public ModelLibrary(IReadOnlyList<ModelFormat> formats, string indexPath)
+    {
+        Formats = formats;
+        _extensions = [.. formats.SelectMany(format => format.Extensions)];
+        _indexPath = indexPath;
 
         SizeFilters =
         [
@@ -68,12 +69,12 @@ public sealed class ModelLibrary : IDisposable
             new("Folder", ModelSortField.Folder, false),
         ];
 
-        _extensionFilter = ExtensionFilters[0];
         _sizeFilter = SizeFilters[0];
         _sort = SortOptions[0];
     }
 
-    public IReadOnlyList<ExtensionFilterOption> ExtensionFilters { get; }
+    /// <summary>The file types in the library, for <see cref="PickFormat"/>.</summary>
+    public IReadOnlyList<ModelFormat> Formats { get; }
 
     public IReadOnlyList<SizeFilterOption> SizeFilters { get; }
 
@@ -128,11 +129,23 @@ public sealed class ModelLibrary : IDisposable
         }
     }
 
-    public ExtensionFilterOption ExtensionFilter
+    /// <summary>Whether the results are narrowed down to some file types, this one among them.</summary>
+    public bool IsFormatPicked(ModelFormat format) => _formatFilter.Contains(format);
+
+    /// <summary>
+    /// Picks a file type to show, or drops it again. Several can be picked together;
+    /// with none, files of every type are shown.
+    /// </summary>
+    public void PickFormat(ModelFormat format, bool picked)
     {
-        get => _extensionFilter;
-        set => Set(ref _extensionFilter, value);
+        if (picked ? _formatFilter.Add(format) : _formatFilter.Remove(format))
+        {
+            ScheduleSearch();
+        }
     }
+
+    /// <summary>How many files of a type the library holds, whatever else is filtered.</summary>
+    public int CountOf(ModelFormat format) => _formatCounts.GetValueOrDefault(format);
 
     public SizeFilterOption SizeFilter
     {
@@ -325,10 +338,11 @@ public sealed class ModelLibrary : IDisposable
         var expanded = CollectExpanded(FolderTree);
         var firstBuild = FolderTree.Count == 0;
 
-        var (searchIndex, tree) = await Task.Run(() => (new ModelSearchIndex(files), BuildFolderTree(roots, files)));
+        var (searchIndex, tree, counts) = await Task.Run(() => (new ModelSearchIndex(files), BuildFolderTree(roots, files), CountFormats(files)));
 
         _searchIndex = searchIndex;
         TotalModelCount = searchIndex.Count;
+        _formatCounts = counts;
 
         _suppressSearch = true;
         FolderTree = tree;
@@ -347,6 +361,30 @@ public sealed class ModelLibrary : IDisposable
         _suppressSearch = false;
 
         await StartSearchAsync(debounce: false);
+    }
+
+    private Dictionary<ModelFormat, int> CountFormats(IReadOnlyList<ModelFile> files)
+    {
+        var formats = new Dictionary<string, ModelFormat>(StringComparer.OrdinalIgnoreCase);
+        foreach (var format in Formats)
+        {
+            foreach (var extension in format.Extensions)
+            {
+                formats[extension] = format;
+            }
+        }
+
+        var counts = new Dictionary<ModelFormat, int>();
+        var lookup = formats.GetAlternateLookup<ReadOnlySpan<char>>();
+        foreach (var file in files)
+        {
+            if (lookup.TryGetValue(Path.GetExtension(file.RelativePath.AsSpan()), out var format))
+            {
+                counts[format] = counts.GetValueOrDefault(format) + 1;
+            }
+        }
+
+        return counts;
     }
 
     private void ScheduleSearch()
@@ -370,7 +408,7 @@ public sealed class ModelLibrary : IDisposable
         var token = cancellation.Token;
         var query = new ModelSearchQuery(
             SearchText,
-            ExtensionFilter.Extension,
+            [.. _formatFilter.SelectMany(format => format.Extensions)],
             SizeFilter.MinimumBytes,
             SizeFilter.MaximumBytesExclusive,
             SelectedFolder?.RootId,
@@ -506,8 +544,6 @@ public sealed class FolderNode(FolderSummary summary, LibraryRoot? root, IReadOn
         RootId == other.RootId &&
         string.Equals(RelativePath, other.RelativePath, StringComparison.OrdinalIgnoreCase);
 }
-
-public sealed record ExtensionFilterOption(string Label, string? Extension);
 
 public sealed record SizeFilterOption(string Label, long? MinimumBytes, long? MaximumBytesExclusive);
 

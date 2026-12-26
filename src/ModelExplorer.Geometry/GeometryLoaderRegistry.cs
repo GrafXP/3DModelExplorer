@@ -15,6 +15,7 @@ public sealed class GeometryLoaderRegistry
     public GeometryLoaderRegistry(IEnumerable<IGeometryLoader> loaders)
     {
         _loaders = [.. loaders];
+        Formats = [.. _loaders.Select(l => new ModelFormat(l.FormatName, l.SupportedExtensions))];
         SupportedExtensions = [.. _loaders
             .SelectMany(l => l.SupportedExtensions)
             .Select(e => e.ToLowerInvariant())
@@ -26,6 +27,9 @@ public sealed class GeometryLoaderRegistry
     public static GeometryLoaderRegistry CreateDefault() => new([new StlLoader(), new ThreeMfLoader(), new StepLoader(), new GcodeLoader()]);
 
     public IReadOnlyList<string> SupportedExtensions { get; }
+
+    /// <summary>The formats that can be opened, the most common first.</summary>
+    public IReadOnlyList<ModelFormat> Formats { get; }
 
     /// <summary>A file dialog filter covering every registered format.</summary>
     public string BuildFileDialogFilter()

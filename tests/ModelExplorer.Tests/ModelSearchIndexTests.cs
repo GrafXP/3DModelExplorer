@@ -65,13 +65,30 @@ public class ModelSearchIndexTests
         ]);
 
         var result = search.Search(new ModelSearchQuery(
-            Extension: "stl",
+            Extensions: ["stl"],
             MaximumSizeExclusive: 1_000,
             RootId: 10,
             FolderRelativePath: "parts"));
 
         var model = Assert.Single(result.Models);
         Assert.Equal(1, model.Id);
+    }
+
+    [Fact]
+    public void SeveralExtensionsAreEitherOr()
+    {
+        var search = new ModelSearchIndex(
+        [
+            File(1, 1, "a.stl"),
+            File(2, 1, "b.STEP"),
+            File(3, 1, "c.stp"),
+            File(4, 1, "d.3mf"),
+            File(5, 1, "step.stl"),
+        ]);
+
+        Assert.Equal([2L, 3L], search.Search(new ModelSearchQuery(Extensions: [".step", ".stp"])).Models.Select(m => m.Id));
+        Assert.Equal([5L], search.Search(new ModelSearchQuery("step", [".stl", ".3mf"])).Models.Select(m => m.Id));
+        Assert.Equal(5, search.Search(new ModelSearchQuery(Extensions: [])).Models.Count);
     }
 
     [Fact]

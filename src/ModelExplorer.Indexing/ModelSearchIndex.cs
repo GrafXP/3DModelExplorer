@@ -320,10 +320,22 @@ public sealed class ModelSearchIndex
         }
     }
 
+    private static bool HasExtension(string path, string[] extensions)
+    {
+        foreach (var extension in extensions)
+        {
+            if (path.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool MatchesMetadata(ModelFile model, PreparedQuery query)
     {
-        if (query.Extension is not null &&
-            !model.RelativePath.EndsWith(query.Extension, StringComparison.OrdinalIgnoreCase))
+        if (query.Extensions.Length > 0 && !HasExtension(model.RelativePath, query.Extensions))
         {
             return false;
         }
@@ -436,7 +448,7 @@ public sealed class ModelSearchIndex
     private sealed record PreparedQuery(
         string NormalizedText,
         string[] Terms,
-        string? Extension,
+        string[] Extensions,
         long? MinimumSize,
         long? MaximumSizeExclusive,
         long? RootId,
@@ -450,7 +462,7 @@ public sealed class ModelSearchIndex
         /// </summary>
         public bool IsEmpty =>
             Terms.Length == 0 &&
-            Extension is null &&
+            Extensions.Length == 0 &&
             MinimumSize is null &&
             MaximumSizeExclusive is null &&
             RootId is null &&
@@ -464,9 +476,7 @@ public sealed class ModelSearchIndex
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
 
-            var extension = string.IsNullOrWhiteSpace(query.Extension)
-                ? null
-                : query.Extension.StartsWith('.') ? query.Extension : $".{query.Extension}";
+            string[] extensions = [.. (query.Extensions ?? []).Select(extension => extension.StartsWith('.') ? extension : $".{extension}")];
 
             var folder = string.IsNullOrWhiteSpace(query.FolderRelativePath)
                 ? null
@@ -475,7 +485,7 @@ public sealed class ModelSearchIndex
             return new PreparedQuery(
                 string.Join(' ', terms),
                 terms,
-                extension,
+                extensions,
                 query.MinimumSize,
                 query.MaximumSizeExclusive,
                 query.RootId,
@@ -510,6 +520,7 @@ public enum ModelSortField
     Folder,
 }
 
+/// <param name="Extensions">Only files with one of these; none or null means any.</param>
 /// <param name="MaximumSizeExclusive">
 /// Exclusive upper bound, so adjacent UI ranges meet without overlapping.
 /// </param>
@@ -520,7 +531,7 @@ public enum ModelSortField
 /// </param>
 public readonly record struct ModelSearchQuery(
     string? Text = null,
-    string? Extension = null,
+    IReadOnlyList<string>? Extensions = null,
     long? MinimumSize = null,
     long? MaximumSizeExclusive = null,
     long? RootId = null,

@@ -1,3 +1,4 @@
+using ModelExplorer.Geometry;
 using ModelExplorer.Core;
 using ModelExplorer.Core.Library;
 
@@ -113,6 +114,42 @@ public class ModelLibraryTests
         await UiThread.Until(() => second.Models.Count == IndexingFixtures.SampleModelCount);
         Assert.Equal(string.Empty, second.ScanStatus);
         Assert.True(Assert.Single(second.FolderTree).IsExpanded);
+    });
+
+    [Fact]
+    public void FileTypesAreFilteredOneOrSeveralAtATime() => UiThread.Run(async () =>
+    {
+        using var data = new TempDirectory();
+        using var models = new TempDirectory();
+        foreach (var name in (string[])["a.stl", "b.stl", "c.3mf", "d.step", "e.STP", "f.gcode"])
+        {
+            IndexingFixtures.CreateFile(models.Path, name);
+        }
+
+        using var library = new ModelLibrary(GeometryLoaderRegistry.CreateDefault().Formats, Path.Combine(data.Path, "index.db"));
+        await library.InitializeAsync();
+        await library.AddRootsAsync([models.Path]);
+        await UiThread.Until(() => library.Models.Count == 6);
+
+        Assert.Equal(["STL", "3MF", "STEP", "G-code"], library.Formats.Select(format => format.Name));
+        Assert.Equal([2, 1, 2, 1], library.Formats.Select(library.CountOf));
+        var (stl, step) = (library.Formats[0], library.Formats[2]);
+
+        library.PickFormat(step, true);
+        await UiThread.Until(() => library.Models.Count == 2);
+        Assert.Equal(["d.step", "e.STP"], library.Models.Select(m => m.Name));
+        Assert.True(library.IsFormatPicked(step));
+        Assert.False(library.IsFormatPicked(stl));
+
+        library.PickFormat(stl, true);
+        await UiThread.Until(() => library.Models.Count == 4);
+
+        library.PickFormat(step, false);
+        await UiThread.Until(() => library.Models.Count == 2);
+        Assert.Equal(["a.stl", "b.stl"], library.Models.Select(m => m.Name));
+
+        library.PickFormat(stl, false);
+        await UiThread.Until(() => library.Models.Count == 6);
     });
 
     [Fact]
