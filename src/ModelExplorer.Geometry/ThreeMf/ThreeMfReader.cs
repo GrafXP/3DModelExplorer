@@ -21,7 +21,7 @@ public static class ThreeMfReader
     /// <summary>Three indices per triangle still have to address with an int.</summary>
     private const long MaxTriangles = int.MaxValue / 3;
 
-    public static MeshData Read(string path, CancellationToken cancellationToken = default)
+    public static MeshData Read(string path, CancellationToken cancellationToken = default, IProgress<float>? progress = null)
     {
         var fileName = Path.GetFileName(path);
         if (!File.Exists(path))
@@ -44,7 +44,7 @@ public static class ThreeMfReader
         {
             try
             {
-                var package = new ThreeMfPackage(archive, fileName);
+                var package = new ThreeMfPackage(archive, fileName, progress);
                 var root = package.GetPart(package.ResolveRootModelPart(), cancellationToken);
 
                 // Applied outermost so build-item translations scale with the model

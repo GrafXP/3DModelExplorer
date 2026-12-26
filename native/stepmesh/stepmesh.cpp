@@ -1,4 +1,4 @@
-// stepmesh <input.step> <output.mesh> [--careful] [--timings]
+// stepmesh <input.step> <output.mesh> [--progress] [--careful] [--timings]
 //
 // Reads a STEP file with OpenCASCADE, tessellates it and writes the triangles for the
 // viewer (ModelExplorer.Geometry, StepMeshFile.cs reads them). A program of its own and
@@ -7,7 +7,8 @@
 // OpenCASCADE's cooperation; and all the memory a large assembly took is given back.
 //
 // --careful leaves the repairs to OpenCASCADE, which makes them one after the other: slower,
-// for the files that fail otherwise. --timings prints where the time went.
+// for the files that fail otherwise. --progress prints a line "progress 421" now and then:
+// so many thousandths are done. --timings prints where the time went.
 //
 // Exit code 0: the output is complete. 1: failed, with the reason on standard error (UTF-8).
 // If standard input is a pipe, the process ends when its other end closes, so that
@@ -40,6 +41,9 @@
 #include <IMeshTools_Parameters.hxx>
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
+#include <Message_ProgressIndicator.hxx>
+#include <Message_ProgressRange.hxx>
+#include <Message_ProgressScope.hxx>
 #include <Poly_Triangulation.hxx>
 #include <STEPConstruct_UnitContext.hxx>
 #include <STEPControl_Reader.hxx>
@@ -70,6 +74,11 @@ namespace
 constexpr double DEFLECTION_SHARE = 0.0002;
 constexpr double DEFLECTION_MINIMUM = 0.001;  // mm
 constexpr double ANGLE = 0.35;                // radians, 20 degrees
+
+// What each step takes of the whole, in percent, as it is on average: a file with one
+// intricate body spends more on healing and meshing, one with many simple ones more on reading.
+// Writing the result is the 2 percent left over.
+constexpr double SHARE_PARSE = 25, SHARE_BUILD = 10, SHARE_HEAL = 35, SHARE_MESH = 28;
 
 struct Float3
 {
@@ -174,6 +183,91 @@ bool Write(const wchar_t* path, const Mesh& mesh)
     return fclose(file) == 0 && ok;
 }
 
+double Seconds()
+{
+    LARGE_INTEGER now, frequency;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&frequency);
+    return static_cast<double>(now.QuadPart) / static_cast<double>(frequency.QuadPart);
+}
+
+// Prints how far the conversion is, 25 times a second at most. OpenCASCADE's algorithms move
+// it on from whatever thread they run on, one at a time. About reading the file it says nothing;
+// there it is the bytes read so far, and then an estimate for making sense of them.
+class Progress : public Message_ProgressIndicator
+{
+public:
+    explicit Progress(bool enabled) : myEnabled(enabled) {}
+
+    void Print(double share)
+    {
+        const int thousandths = static_cast<int>(share * 1000);
+        const double now = Seconds();
+        if (!myEnabled || thousandths <= myLast || now - myTime < 0.04)
+            return;
+        myLast = thousandths;
+        myTime = now;
+        printf("progress %d\n", thousandths);
+        fflush(stdout);
+    }
+
+    // Runs the reading while watching it.
+    template <typename Read>
+    auto Watch(const wchar_t* path, Read read)
+    {
+        WIN32_FILE_ATTRIBUTE_DATA file{};
+        if (!myEnabled || !GetFileAttributesExW(path, GetFileExInfoStandard, &file))
+            return read();
+        const double size = static_cast<double>((static_cast<uint64_t>(file.nFileSizeHigh) << 32) | file.nFileSizeLow);
+        const double before = BytesRead();
+        const HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        std::thread watcher([&] {
+            // The rest takes some 40 ms per megabyte. The curve nears the end of the step
+            // without reaching it, so an estimate that is too short does not show.
+            double allRead = 0;
+            while (WaitForSingleObject(done, 40) == WAIT_TIMEOUT)
+            {
+                const double read = std::min((BytesRead() - before) / std::max(size, 1.0), 1.0);
+                if (read >= 1 && allRead == 0)
+                    allRead = Seconds();
+                const double understood = allRead == 0 ? 0 : 1 - std::exp(-2 * (Seconds() - allRead) / (0.05 + size * 40e-9));
+                Print((read * 0.3 + understood * 0.7) * SHARE_PARSE / 100);
+            }
+        });
+        const auto finish = [&] {
+            SetEvent(done);
+            watcher.join();
+            CloseHandle(done);
+        };
+        try
+        {
+            const auto result = read();
+            finish();
+            return result;
+        }
+        catch (...)
+        {
+            finish();
+            throw;
+        }
+    }
+
+protected:
+    void Show(const Message_ProgressScope&, const bool) override { Print(GetPosition()); }
+
+private:
+    static double BytesRead()
+    {
+        IO_COUNTERS counters{};
+        GetProcessIoCounters(GetCurrentProcess(), &counters);
+        return static_cast<double>(counters.ReadTransferCount);
+    }
+
+    bool myEnabled;
+    int myLast = 0;
+    double myTime = 0;
+};
+
 // A body of the model, once, however often it is placed.
 struct Body
 {
@@ -251,7 +345,7 @@ double Tolerance(const occ::handle<StepData_StepModel>& model)
 // a face on its surface, without which the face cannot be tessellated. OpenCASCADE does the
 // same while it reads, but one body after the other, and it is most of the time a file takes.
 // Bodies that share an edge or a corner stay on one thread, one after the other.
-TopoDS_Shape Heal(const TopoDS_Shape& shape, const XSAlgo_ShapeProcessor::ParameterMap& parameters)
+TopoDS_Shape Heal(const TopoDS_Shape& shape, const XSAlgo_ShapeProcessor::ParameterMap& parameters, const Message_ProgressRange& range)
 {
     Model model;
     Collect(shape, model);
@@ -273,14 +367,29 @@ TopoDS_Shape Heal(const TopoDS_Shape& shape, const XSAlgo_ShapeProcessor::Parame
     for (size_t i = 0; i < model.bodies.size(); i++)
         groups[model.GroupOf(i)].push_back(i);
     std::vector<std::pair<size_t, const std::vector<size_t>*>> work;  // faces, bodies
+    std::vector<size_t> sizes(model.bodies.size(), 1);
     for (const auto& [first, bodies] : groups)
     {
         size_t faces = 0;
         for (const size_t body : bodies)
+        {
             for (TopExp_Explorer face(model.bodies[body].shape, TopAbs_FACE); face.More(); face.Next())
-                faces++;
+                sizes[body]++;
+            faces += sizes[body];
+        }
         work.push_back({faces, &bodies});
     }
+
+    // Each body's part of the progress, handed out before the threads start: a scope can
+    // only be divided by one thread, but its parts can be used up by many.
+    double total = 0;
+    for (const size_t size : sizes)
+        total += static_cast<double>(size);
+    Message_ProgressScope scope(range, nullptr, total);
+    std::vector<Message_ProgressRange> ranges;
+    ranges.reserve(sizes.size());
+    for (const size_t size : sizes)
+        ranges.push_back(scope.Next(static_cast<double>(size)));
 
     // The largest first, so that none is left running alone at the end.
     std::sort(work.begin(), work.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
@@ -295,7 +404,7 @@ TopoDS_Shape Heal(const TopoDS_Shape& shape, const XSAlgo_ShapeProcessor::Parame
                 try
                 {
                     XSAlgo_ShapeProcessor processor(parameters);
-                    const TopoDS_Shape healed = processor.ProcessShape(model.bodies[body].shape, operations, Message_ProgressRange());
+                    const TopoDS_Shape healed = processor.ProcessShape(model.bodies[body].shape, operations, ranges[body]);
                     if (!healed.IsNull())
                         model.bodies[body].shape = healed;
                 }
@@ -303,6 +412,7 @@ TopoDS_Shape Heal(const TopoDS_Shape& shape, const XSAlgo_ShapeProcessor::Parame
                 {
                     // It stays as it was read; most of its faces may still be good.
                 }
+                ranges[body].Close();
             }
         }
     };
@@ -330,15 +440,7 @@ int Fail(const char* reason)
     return 1;
 }
 
-double Seconds()
-{
-    LARGE_INTEGER now, frequency;
-    QueryPerformanceCounter(&now);
-    QueryPerformanceFrequency(&frequency);
-    return static_cast<double>(now.QuadPart) / static_cast<double>(frequency.QuadPart);
-}
-
-int Convert(const wchar_t* input, const wchar_t* output, bool careful, bool timings)
+int Convert(const wchar_t* input, const wchar_t* output, bool careful, bool timings, bool progress)
 {
     char utf8[32768];
     if (!WideCharToMultiByte(CP_UTF8, 0, input, -1, utf8, sizeof utf8, nullptr, nullptr))
@@ -346,8 +448,12 @@ int Convert(const wchar_t* input, const wchar_t* output, bool careful, bool timi
 
     const double start = Seconds();
     Message::DefaultMessenger()->ChangePrinters().Clear();
+    const occ::handle<Progress> indicator = new Progress(progress);
+    Message_ProgressScope scope(indicator->Start(), nullptr, 100);
     STEPControl_Reader reader;
-    switch (reader.ReadFile(utf8))
+    const IFSelect_ReturnStatus status = indicator->Watch(input, [&] { return reader.ReadFile(utf8); });
+    scope.Next(SHARE_PARSE).Close();
+    switch (status)
     {
     case IFSelect_RetDone:
         break;
@@ -360,7 +466,7 @@ int Convert(const wchar_t* input, const wchar_t* output, bool careful, bool timi
     const double parsed = Seconds();
     if (!careful)
         reader.SetShapeProcessFlags(ShapeProcess::OperationsFlags());
-    reader.TransferRoots();
+    reader.TransferRoots(scope.Next(careful ? SHARE_BUILD + SHARE_HEAL : SHARE_BUILD));
     TopoDS_Shape shape = reader.OneShape();
     if (shape.IsNull() || !TopExp_Explorer(shape, TopAbs_FACE).More())
         return Fail("The STEP file contains no surfaces.");
@@ -371,7 +477,7 @@ int Convert(const wchar_t* input, const wchar_t* output, bool careful, bool timi
         const double tolerance = Tolerance(reader.StepModel());
         XSAlgo_ShapeProcessor::SetParameter("FixShape.Tolerance3d", tolerance, true, parameters);
         XSAlgo_ShapeProcessor::SetParameter("FixShape.MaxTolerance3d", std::max(tolerance, 1.0), true, parameters);
-        shape = Heal(shape, parameters);
+        shape = Heal(shape, parameters, scope.Next(SHARE_HEAL));
     }
 
     const double transferred = Seconds();
@@ -382,7 +488,7 @@ int Convert(const wchar_t* input, const wchar_t* output, bool careful, bool timi
     parameters.Angle = ANGLE;
     parameters.InParallel = true;
     parameters.AllowQualityDecrease = true;
-    BRepMesh_IncrementalMesh mesher(shape, parameters);
+    BRepMesh_IncrementalMesh mesher(shape, parameters, scope.Next(SHARE_MESH));
 
     const double meshed = Seconds();
     Mesh mesh;
@@ -420,7 +526,7 @@ int wmain(int argc, wchar_t** argv)
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
     if (argc < 3)
-        return Fail("usage: stepmesh <input.step> <output.mesh> [--careful] [--timings]");
+        return Fail("usage: stepmesh <input.step> <output.mesh> [--progress] [--careful] [--timings]");
 
     const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     if (GetFileType(input) == FILE_TYPE_PIPE)
@@ -436,13 +542,14 @@ int wmain(int argc, wchar_t** argv)
     int result;
     try
     {
-        bool careful = false, timings = false;
+        bool careful = false, timings = false, progress = false;
         for (int i = 3; i < argc; i++)
         {
             careful |= wcscmp(argv[i], L"--careful") == 0;
             timings |= wcscmp(argv[i], L"--timings") == 0;
+            progress |= wcscmp(argv[i], L"--progress") == 0;
         }
-        result = Convert(argv[1], argv[2], careful, timings);
+        result = Convert(argv[1], argv[2], careful, timings, progress);
     }
     catch (const Standard_Failure& failure)
     {

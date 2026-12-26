@@ -24,15 +24,15 @@ public static class GcodeReader
     /// <summary>How far an arc's chords may stray from it, in millimetres.</summary>
     private const double ArcTolerance = 0.01;
 
-    public static ToolpathData Read(string path, CancellationToken cancellationToken = default)
+    public static ToolpathData Read(string path, CancellationToken cancellationToken = default, IProgress<float>? progress = null)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
             bufferSize: 0, FileOptions.SequentialScan);
-        return Read(stream, Path.GetFileName(path), cancellationToken);
+        return Read(stream, Path.GetFileName(path), cancellationToken, progress);
     }
 
     /// <summary>Reads a seekable stream. <paramref name="name"/> is used in error messages.</summary>
-    public static ToolpathData Read(Stream stream, string name, CancellationToken cancellationToken = default)
+    public static ToolpathData Read(Stream stream, string name, CancellationToken cancellationToken = default, IProgress<float>? progress = null)
     {
         if (stream.Length == 0)
         {
@@ -40,14 +40,14 @@ public static class GcodeReader
         }
 
         var parser = new Parser(stream.Length, drawEveryMove: false);
-        Feed(stream, parser, cancellationToken);
+        Feed(stream, parser, cancellationToken, progress);
         if (parser.MoveCount == 0 && parser.HasFeedMoves)
         {
             // Nothing is extruded: a laser, plotter or milling program. Its working
             // moves are what there is to see.
             stream.Position = 0;
             parser = new Parser(stream.Length, drawEveryMove: true);
-            Feed(stream, parser, cancellationToken);
+            Feed(stream, parser, cancellationToken, progress);
         }
 
         return parser.MoveCount > 0
@@ -55,8 +55,9 @@ public static class GcodeReader
             : throw new GeometryFormatException($"'{name}' contains no printing moves — not a readable G-code file.");
     }
 
-    private static void Feed(Stream stream, Parser parser, CancellationToken cancellationToken)
+    private static void Feed(Stream stream, Parser parser, CancellationToken cancellationToken, IProgress<float>? progress)
     {
+        long total = stream.Length, done = 0;
         var buffer = new byte[BufferSize];
         var held = 0;
         while (true)
@@ -83,6 +84,8 @@ public static class GcodeReader
                 return;
             }
 
+            done += read;
+            progress?.Report(Math.Min(done / (float)total, 1));
             held = filled - start;
             if (held == buffer.Length)
             {

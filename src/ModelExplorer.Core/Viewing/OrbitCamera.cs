@@ -94,8 +94,65 @@ public struct OrbitCamera
     /// Fits the bounding sphere into the tighter of the two screen dimensions, so it
     /// holds at any orientation and in the narrow panes of a large grid.
     /// </remarks>
-    public static OrbitCamera Framing(BoundingBox bounds, float aspect) =>
-        Looking(DefaultDirection, bounds.IsEmpty ? Vector3.Zero : bounds.Center, FramingDistance(bounds, aspect));
+    public static OrbitCamera Framing(BoundingBox bounds, float aspect) => Framing(bounds, aspect, DefaultDirection);
+
+    /// <summary>All of <paramref name="bounds"/>, seen along <paramref name="direction"/>.</summary>
+    public static OrbitCamera Framing(BoundingBox bounds, float aspect, Vector3 direction) =>
+        Looking(direction, bounds.IsEmpty ? Vector3.Zero : bounds.Center, FramingDistance(bounds, aspect));
+
+    /// <summary>Whether both look at the same thing from the same place, whatever they turn about.</summary>
+    public readonly bool SameView(in OrbitCamera other) =>
+        Target == other.Target && Yaw == other.Yaw && Pitch == other.Pitch && Distance == other.Distance;
+
+    /// <summary>
+    /// Whether a view of this size shows something of <paramref name="bounds"/> worth
+    /// looking at: a good part of it, or a good part of the view is filled by it.
+    /// </summary>
+    public readonly bool Shows(BoundingBox bounds, float width, float height)
+    {
+        if (bounds.IsEmpty)
+        {
+            return true;
+        }
+
+        var low = new Vector2(float.PositiveInfinity);
+        var high = new Vector2(float.NegativeInfinity);
+        var behind = 0;
+        for (var i = 0; i < 8; i++)
+        {
+            var corner = new Vector3(
+                (i & 1) == 0 ? bounds.Min.X : bounds.Max.X,
+                (i & 2) == 0 ? bounds.Min.Y : bounds.Max.Y,
+                (i & 4) == 0 ? bounds.Min.Z : bounds.Max.Z);
+            if (Project(corner, width, height) is { } at)
+            {
+                low = Vector2.Min(low, at);
+                high = Vector2.Max(high, at);
+            }
+            else
+            {
+                behind++;
+            }
+        }
+
+        if (behind > 0)
+        {
+            // Partly in front and partly behind: the camera is in the middle of it.
+            return behind < 8;
+        }
+
+        // At least a pixel each way, so that a model seen edge-on has an area as well.
+        low -= new Vector2(0.5f);
+        high += new Vector2(0.5f);
+        var visible = Vector2.Min(high, new Vector2(width, height)) - Vector2.Max(low, Vector2.Zero);
+        if (visible.X <= 0 || visible.Y <= 0)
+        {
+            return false;
+        }
+
+        var size = high - low;
+        return visible.X * visible.Y >= 0.25f * MathF.Min(size.X * size.Y, width * height);
+    }
 
     /// <summary>How far away a camera has to be to show all of <paramref name="bounds"/>.</summary>
     public static float FramingDistance(BoundingBox bounds, float aspect)

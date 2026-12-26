@@ -26,6 +26,7 @@ internal sealed unsafe partial class MainWindow
     private const uint ColorError = 0xFF5252E0;
     private const uint ColorDimension = 0xFFE1D04D;
     private const uint ColorPivot = 0xFF268CFF;
+    private const uint ColorProgressTrack = 0xFF3A3A3A;
 
     private PaneRect _viewRect;
     private PaneRect[] _panes = [];
@@ -484,6 +485,12 @@ internal sealed unsafe partial class MainWindow
         }
 
         DrawCutGizmo();
+        if (Enumerable.Range(0, _workspace.Count).Any(i => _workspace.Requested(i)?.State == ModelState.Loading))
+        {
+            // The loaders wake the window when they get on. This is for when they do
+            // not for a while: the seconds beside the bar still count.
+            PInvoke.SetTimer(_hwnd, LoadingTimerId, 250, null);
+        }
     }
 
     private void DrawPaneLabel(ImDrawListPtr draw, PaneRect rect, int pane)
@@ -537,14 +544,20 @@ internal sealed unsafe partial class MainWindow
             }
         }
 
-        Plate(draw, new Vector2(rect.X, rect.Y) + new Vector2(8 * Scale), lines);
+        var below = Plate(draw, new Vector2(rect.X, rect.Y) + new Vector2(8 * Scale), lines);
+        if (shown is not null && !ReferenceEquals(shown, requested))
+        {
+            DrawProgress(draw, new Vector2(rect.X + (8 * Scale), below + (6 * Scale)), 220 * Scale, [requested]);
+        }
 
         if (shown is null && requested.State == ModelState.Loading)
         {
             var hint = _loaders.IsSlow(requested.Path)
                 ? "\n\nA STEP file is converted the first time it is opened.\nThat can take a while for large assemblies; after that it opens at once."
                 : string.Empty;
-            CenteredText(draw, rect, $"Loading {requested.Name}…{hint}", ColorTextDim);
+            var width = MathF.Min(320 * Scale, rect.Width * 0.7f);
+            var bottom = CenteredText(draw, rect, $"Loading {requested.Name}…{hint}", ColorTextDim);
+            DrawProgress(draw, new Vector2(rect.X + ((rect.Width - width) / 2), bottom + (12 * Scale)), width, [requested]);
         }
         else if (model.State == ModelState.Failed)
         {
@@ -596,7 +609,35 @@ internal sealed unsafe partial class MainWindow
             }
         }
 
-        Plate(draw, new Vector2(rect.X, rect.Y) + new Vector2(8 * Scale), lines);
+        var below = Plate(draw, new Vector2(rect.X, rect.Y) + new Vector2(8 * Scale), lines);
+        DrawProgress(draw, new Vector2(rect.X + (8 * Scale), below + (6 * Scale)), 220 * Scale,
+            [.. Enumerable.Range(0, _workspace.Count).Select(i => _workspace.Requested(i)).OfType<LoadedModel>().Where(m => m.State == ModelState.Loading)]);
+    }
+
+    /// <summary>
+    /// How far loading has got: a bar, the share in percent and the seconds so far. Several
+    /// models together show their average. Nothing for loads that have only just begun.
+    /// </summary>
+    private void DrawProgress(ImDrawListPtr draw, Vector2 at, float width, IReadOnlyList<LoadedModel> loading)
+    {
+        if (loading.Count == 0 || loading.Max(model => model.LoadingFor) is var elapsed && elapsed < ModelCache.ProgressDelay)
+        {
+            return;
+        }
+
+        var share = loading.Average(model => model.Progress);
+        var size = new Vector2(width, 6 * Scale);
+        var rounding = size.Y / 2;
+        draw.AddRectFilled(at, at + size, ColorProgressTrack, rounding);
+        if (share > 0)
+        {
+            // Never narrower than its round ends, which would be drawn as a sliver.
+            draw.AddRectFilled(at, at + size with { X = MathF.Max(size.X * share, size.Y) }, ColorActive, rounding);
+        }
+
+        var text = elapsed.TotalSeconds < 1 ? $"{share * 100:0} %" : $"{share * 100:0} %  ·  {elapsed.TotalSeconds:0} s";
+        var textSize = ImGui.CalcTextSize(text);
+        draw.AddText(at + new Vector2(MathF.Floor((width - textSize.X) / 2), size.Y + (4 * Scale)), ColorTextDim, text);
     }
 
     /// <summary>
@@ -724,12 +765,12 @@ internal sealed unsafe partial class MainWindow
         _gizmoActive = using_ || ImGuizmo.IsOver();
     }
 
-    /// <summary>Lines of text on a dark plate, one colour per line.</summary>
-    private void Plate(ImDrawListPtr draw, Vector2 at, IReadOnlyList<(string Text, uint Color)> lines)
+    /// <summary>Lines of text on a dark plate, one colour per line. Returns where it ends.</summary>
+    private float Plate(ImDrawListPtr draw, Vector2 at, IReadOnlyList<(string Text, uint Color)> lines)
     {
         if (lines.Count == 0)
         {
-            return;
+            return at.Y;
         }
 
         var lineHeight = ImGui.GetTextLineHeight();
@@ -740,9 +781,12 @@ internal sealed unsafe partial class MainWindow
         {
             draw.AddText(at + padding + new Vector2(0, i * lineHeight), lines[i].Color, lines[i].Text);
         }
+
+        return at.Y + (lines.Count * lineHeight) + (padding.Y * 2);
     }
 
-    private void CenteredText(ImDrawListPtr draw, PaneRect rect, string text, uint color)
+    /// <summary>Lines of text in the middle of a pane. Returns where they end.</summary>
+    private float CenteredText(ImDrawListPtr draw, PaneRect rect, string text, uint color)
     {
         var lines = text.Split('\n');
         var lineHeight = ImGui.GetTextLineHeight();
@@ -752,5 +796,7 @@ internal sealed unsafe partial class MainWindow
             var size = ImGui.CalcTextSize(lines[i]);
             draw.AddText(new Vector2(MathF.Floor(rect.X + ((rect.Width - size.X) / 2)), MathF.Floor(top + (i * lineHeight))), color, lines[i]);
         }
+
+        return top + (lines.Length * lineHeight);
     }
 }

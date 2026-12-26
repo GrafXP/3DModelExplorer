@@ -12,9 +12,9 @@ public sealed class GcodeLoader : IGeometryLoader
             extension.Equals(".gco", StringComparison.OrdinalIgnoreCase);
     }
 
-    public MeshData Load(string path, CancellationToken cancellationToken = default)
+    public MeshData Load(string path, CancellationToken cancellationToken = default, IProgress<float>? progress = null)
     {
-        var toolpath = GcodeReader.Read(path, cancellationToken);
+        var toolpath = GcodeReader.Read(path, cancellationToken, progress);
         return new MeshData
         {
             Positions = [],

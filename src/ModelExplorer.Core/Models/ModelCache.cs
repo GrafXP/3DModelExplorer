@@ -43,6 +43,17 @@ public sealed class LoadedModel
 
     public bool IsLoaded => State == ModelState.Loaded;
 
+    /// <summary>
+    /// How far the load has got, from 0 to 1. Written by the loading thread, never
+    /// going back.
+    /// </summary>
+    public float Progress => Volatile.Read(ref _progress);
+
+    /// <summary>
+    /// How long the load has been running. Zero while it waits for others to finish.
+    /// </summary>
+    public TimeSpan LoadingFor => State == ModelState.Loading && StartedAt != 0 ? Stopwatch.GetElapsedTime(StartedAt) : TimeSpan.Zero;
+
     public long Bytes => Mesh?.ApproximateBytes ?? 0;
 
     internal long FileLength { get; set; }
@@ -56,6 +67,29 @@ public sealed class LoadedModel
     internal CancellationTokenSource? Cancellation { get; set; }
 
     internal bool Started { get; set; }
+
+    internal long StartedAt { get; set; }
+
+    private float _progress;
+
+    /// <summary>Takes a new value over if it is further than the last. Any thread.</summary>
+    internal bool Advance(float value)
+    {
+        value = Math.Clamp(value, 0, 1); // NaN stays NaN and compares false below
+        var current = Volatile.Read(ref _progress);
+        while (value > current)
+        {
+            var seen = Interlocked.CompareExchange(ref _progress, value, current);
+            if (seen == current)
+            {
+                return true;
+            }
+
+            current = seen;
+        }
+
+        return false;
+    }
 }
 
 /// <summary>
@@ -72,7 +106,13 @@ public sealed class LoadedModel
 /// </remarks>
 public sealed class ModelCache : IDisposable
 {
-    private readonly Func<string, CancellationToken, MeshData> _load;
+    /// <summary>
+    /// How long a load runs before its progress is worth showing. Most are over by
+    /// then, and a bar that only flashes up is worse than none.
+    /// </summary>
+    public static readonly TimeSpan ProgressDelay = TimeSpan.FromMilliseconds(250);
+
+    private readonly Func<string, CancellationToken, IProgress<float>, MeshData> _load;
     private readonly Func<MeshData, CancellationToken, IDisposable?>? _prepare;
     private readonly long _budgetBytes;
     private readonly int _parallelism;
@@ -82,8 +122,18 @@ public sealed class ModelCache : IDisposable
     private long _clock;
     private bool _disposed;
 
+    /// <summary>With a loader that does not say how far it has got.</summary>
     public ModelCache(
         Func<string, CancellationToken, MeshData> load,
+        Func<MeshData, CancellationToken, IDisposable?>? prepare,
+        long budgetBytes,
+        int parallelism)
+        : this((path, token, _) => load(path, token), prepare, budgetBytes, parallelism)
+    {
+    }
+
+    public ModelCache(
+        Func<string, CancellationToken, IProgress<float>, MeshData> load,
         Func<MeshData, CancellationToken, IDisposable?>? prepare,
         long budgetBytes,
         int parallelism)
@@ -96,6 +146,12 @@ public sealed class ModelCache : IDisposable
 
     /// <summary>Raised on the UI thread when a load has finished, successfully or not.</summary>
     public event Action<LoadedModel>? Completed;
+
+    /// <summary>
+    /// Raised now and then while a load that takes longer gets on, on the loading
+    /// thread: <see cref="LoadedModel.Progress"/> has changed.
+    /// </summary>
+    public event Action<LoadedModel>? Progressed;
 
     /// <summary>Models held, loaded or not.</summary>
     public int Count => _entries.Count;
@@ -215,6 +271,7 @@ public sealed class ModelCache : IDisposable
             }
 
             next.Started = true;
+            next.StartedAt = Stopwatch.GetTimestamp();
             next.Cancellation = new CancellationTokenSource();
             _running++;
             _ = RunAsync(next, next.Cancellation);
@@ -233,7 +290,7 @@ public sealed class ModelCache : IDisposable
             (mesh, gpu, parse, prepare) = await Task.Run(() =>
             {
                 var stopwatch = Stopwatch.StartNew();
-                var parsed = _load(entry.Path, token);
+                var parsed = _load(entry.Path, token, new Reporter(this, entry));
                 var parseTime = stopwatch.Elapsed;
                 token.ThrowIfCancellationRequested();
                 stopwatch.Restart();
@@ -339,6 +396,32 @@ public sealed class ModelCache : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             return (-1, default);
+        }
+    }
+
+    /// <summary>
+    /// Takes one load's progress in. Loaders report as often as it suits them, so what
+    /// is passed on is limited to what the eye can follow.
+    /// </summary>
+    private sealed class Reporter(ModelCache cache, LoadedModel model) : IProgress<float>
+    {
+        private const long IntervalMilliseconds = 40;
+
+        private long _next = Environment.TickCount64 + (long)ProgressDelay.TotalMilliseconds;
+
+        public void Report(float value)
+        {
+            if (!model.Advance(value))
+            {
+                return;
+            }
+
+            var now = Environment.TickCount64;
+            var next = Volatile.Read(ref _next);
+            if (now >= next && Interlocked.CompareExchange(ref _next, now + IntervalMilliseconds, next) == next)
+            {
+                cache.Progressed?.Invoke(model);
+            }
         }
     }
 }

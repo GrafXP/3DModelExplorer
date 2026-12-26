@@ -40,13 +40,16 @@ public sealed class GeometryLoaderRegistry
     /// <inheritdoc cref="IGeometryLoader.IsSlow"/>
     public bool IsSlow(string path) => _loaders.Any(l => l.IsSlow && l.CanLoad(path));
 
-    public MeshData Load(string path, CancellationToken cancellationToken = default)
+    public MeshData Load(string path, CancellationToken cancellationToken = default) => Load(path, cancellationToken, null);
+
+    /// <inheritdoc cref="IGeometryLoader.Load"/>
+    public MeshData Load(string path, CancellationToken cancellationToken, IProgress<float>? progress)
     {
         foreach (var loader in _loaders)
         {
             if (loader.CanLoad(path))
             {
-                return loader.Load(path, cancellationToken);
+                return loader.Load(path, cancellationToken, progress);
             }
         }
 

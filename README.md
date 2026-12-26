@@ -75,9 +75,9 @@ All model parsing, indexing, thumbnails, and search data stay on the local compu
 
 Whatever is selected in the Models panel is shown. One selected model fills the view. Two or more get a pane each, arranged in the grid that shows them largest: two models side by side in a wide window, four in a 2 × 2 grid, up to sixteen at once. Files opened with `Ctrl+O`, dropped on the window, or named on the command line are shown the same way; dropping a folder adds it to the library.
 
-While the next model loads, the previous one stays on screen, so stepping through a library with the arrow keys never shows an empty view. The models just before and after the selected one are loaded ahead in the background.
+While the next model loads, the previous one stays on screen, so stepping through a library with the arrow keys never shows an empty view. A load that takes longer shows a progress bar. The models just before and after the selected one are loaded ahead in the background.
 
-**Linked** cameras turn, pan and zoom every pane together, at a common scale, so the same side of each model is always compared. Uncheck it to navigate the panes independently. **Align centers** draws every model with its bounding-box centre at the origin, keeping scale and orientation; it does not rotate or best-fit models. **Keep view** keeps the camera when the selection changes instead of framing the new models.
+**Linked** cameras turn, pan and zoom every pane together, at a common scale, so the same side of each model is always compared. Uncheck it to navigate the panes independently. **Align centers** draws every model with its bounding-box centre at the origin, keeping scale and orientation; it does not rotate or best-fit models. **Keep view** keeps the camera when the selection changes instead of framing the new models, unless nothing of them would be in sight. When models opened together finish loading one after the other, the later ones are taken into the view as they arrive; once you have moved the view yourself, only if they could not be seen at all.
 
 **Overlay** draws every shown model in one pane, each in its own colour, see-through. The opacity sliders in the toolbar reveal overlaps and differences; the blending is order-independent, so no model hides another by being drawn last.
 

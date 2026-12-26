@@ -27,9 +27,13 @@ public interface IGeometryLoader
     /// <summary>
     /// Reads the file into a mesh.
     /// </summary>
+    /// <param name="progress">
+    /// Told now and then how far the load has got, from 0 to 1. From any thread, and
+    /// from several at once, so a value can be lower than the one before it.
+    /// </param>
     /// <exception cref="GeometryFormatException">The file is malformed or not the expected format.</exception>
     /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
-    MeshData Load(string path, CancellationToken cancellationToken = default);
+    MeshData Load(string path, CancellationToken cancellationToken = default, IProgress<float>? progress = null);
 }
 
 /// <summary>

@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 
 namespace ModelExplorer.Geometry.Step;
@@ -38,7 +39,7 @@ public sealed class StepLoader(string converterPath, StepMeshCache cache) : IGeo
             extension.Equals(".stp", StringComparison.OrdinalIgnoreCase);
     }
 
-    public MeshData Load(string path, CancellationToken cancellationToken = default)
+    public MeshData Load(string path, CancellationToken cancellationToken = default, IProgress<float>? progress = null)
     {
         var key = StepMeshCache.KeyOf(path, cancellationToken);
         if (cache.TryRead(key, cancellationToken) is { } known)
@@ -48,7 +49,7 @@ public sealed class StepLoader(string converterPath, StepMeshCache cache) : IGeo
 
         // Thumbnail workers run below normal priority, and so does what they start.
         var background = Thread.CurrentThread.Priority < ThreadPriority.Normal;
-        var conversion = Join(key, path, background);
+        var conversion = Join(key, path, background, progress);
         try
         {
             conversion.Task.Wait(cancellationToken);
@@ -62,14 +63,14 @@ public sealed class StepLoader(string converterPath, StepMeshCache cache) : IGeo
         }
         finally
         {
-            Leave(key, conversion);
+            Leave(key, conversion, progress);
         }
 
         return cache.TryRead(key, cancellationToken) ??
             throw new GeometryFormatException($"'{Path.GetFileName(path)}' was converted, but the result could not be read.");
     }
 
-    private Conversion Join(string key, string path, bool background)
+    private Conversion Join(string key, string path, bool background, IProgress<float>? progress)
     {
         lock (_gate)
         {
@@ -85,12 +86,14 @@ public sealed class StepLoader(string converterPath, StepMeshCache cache) : IGeo
             }
 
             conversion.Waiting++;
+            conversion.Listen(progress);
             return conversion;
         }
     }
 
-    private void Leave(string key, Conversion conversion)
+    private void Leave(string key, Conversion conversion, IProgress<float>? progress)
     {
+        conversion.StopListening(progress);
         lock (_gate)
         {
             if (--conversion.Waiting > 0)
@@ -111,12 +114,12 @@ public sealed class StepLoader(string converterPath, StepMeshCache cache) : IGeo
         var temporary = cache.TemporaryPath();
         try
         {
-            var (code, message) = await RunAsync([path, temporary], conversion, token).ConfigureAwait(false);
+            var (code, message) = await RunAsync([path, temporary, "--progress"], conversion, token).ConfigureAwait(false);
             if (code is not (0 or 1))
             {
                 // It crashed. OpenCASCADE's own, slower way through the file has a
                 // different set of things to stumble over.
-                (code, message) = await RunAsync([path, temporary, "--careful"], conversion, token).ConfigureAwait(false);
+                (code, message) = await RunAsync([path, temporary, "--progress", "--careful"], conversion, token).ConfigureAwait(false);
             }
 
             if (code != 0)
@@ -143,6 +146,7 @@ public sealed class StepLoader(string converterPath, StepMeshCache cache) : IGeo
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
+                RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 StandardErrorEncoding = Encoding.UTF8,
 
@@ -166,7 +170,10 @@ public sealed class StepLoader(string converterPath, StepMeshCache cache) : IGeo
         conversion.Started(process);
         try
         {
+            // Both at once: a pipe nobody reads fills up, and the converter would wait for it.
+            var following = FollowAsync(process.StandardOutput, conversion, token);
             var message = await process.StandardError.ReadToEndAsync(token).ConfigureAwait(false);
+            await following.ConfigureAwait(false);
             await process.WaitForExitAsync(token).ConfigureAwait(false);
             return (process.ExitCode, message.Trim());
         }
@@ -182,11 +189,27 @@ public sealed class StepLoader(string converterPath, StepMeshCache cache) : IGeo
         }
     }
 
+    /// <summary>Passes on how far the converter says it is: a line "progress 421" for 42.1 percent.</summary>
+    private static async Task FollowAsync(StreamReader output, Conversion conversion, CancellationToken token)
+    {
+        const string Prefix = "progress ";
+        while (await output.ReadLineAsync(token).ConfigureAwait(false) is { } line)
+        {
+            if (line.StartsWith(Prefix, StringComparison.Ordinal) &&
+                int.TryParse(line.AsSpan(Prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var thousandths))
+            {
+                conversion.Report(Math.Min(thousandths / 1000f, 1));
+            }
+        }
+    }
+
     /// <summary>One conversion and who waits for it. Counted under the loader's lock.</summary>
     private sealed class Conversion
     {
         private readonly Lock _gate = new();
+        private readonly List<IProgress<float>> _listeners = [];
         private Process? _process;
+        private float _progress;
 
         public Task Task { get; set; } = Task.CompletedTask;
 
@@ -210,6 +233,50 @@ public sealed class StepLoader(string converterPath, StepMeshCache cache) : IGeo
             lock (_gate)
             {
                 _process = null;
+            }
+        }
+
+        /// <summary>From now on <paramref name="progress"/> hears how far it is, and at once how far it already got.</summary>
+        public void Listen(IProgress<float>? progress)
+        {
+            if (progress is null)
+            {
+                return;
+            }
+
+            float current;
+            lock (_gate)
+            {
+                _listeners.Add(progress);
+                current = _progress;
+            }
+
+            progress.Report(current);
+        }
+
+        public void StopListening(IProgress<float>? progress)
+        {
+            if (progress is not null)
+            {
+                lock (_gate)
+                {
+                    _listeners.Remove(progress);
+                }
+            }
+        }
+
+        public void Report(float value)
+        {
+            IProgress<float>[] listeners;
+            lock (_gate)
+            {
+                _progress = value;
+                listeners = [.. _listeners];
+            }
+
+            foreach (var listener in listeners)
+            {
+                listener.Report(value);
             }
         }
 

@@ -17,6 +17,7 @@ All notable changes to 3D Model Explorer are documented here. The project follow
 
 - STEP files (`.step`, `.stp`), read with OpenCASCADE in a separate converter program, so a damaged file cannot take the application down. Bodies are repaired in parallel, and the converted model is kept on disk: only the first opening takes time.
 - G-code files (`.gcode`, `.gco`) as coloured lines, with a layer slider, a single-layer view and a filter by line type. A print of two million lines is drawn from 36 MB of data. Overlay, cutting plane, picking, thumbnails and the build plate, placed where the printer has it, work on prints as well.
+- A progress bar for models that take longer to load, with the share done and the seconds so far.
 - After an update that opens more file types, library folders are scanned again by themselves.
 - Linked rotation, pan, zoom and picked pivots across all panes, with optional bounding-box centre alignment.
 - Overlay mode: every shown model in one pane, in its own colour, with per-model opacity and order-independent transparency.
@@ -27,6 +28,7 @@ All notable changes to 3D Model Explorer are documented here. The project follow
 
 ### Fixed
 
+- A model that finished loading after the others could be outside the view, leaving its pane empty. It is now taken into the view, unless you have moved that and the model can be seen anyway.
 - Models were lit from the wrong side: the renderer took outward faces for inward ones, so the lights above a model lit its underside. The preview while dragging the cutting plane showed whole models in the colour of the cut for the same reason.
 
 ## [1.0.0] - 2026-08-09

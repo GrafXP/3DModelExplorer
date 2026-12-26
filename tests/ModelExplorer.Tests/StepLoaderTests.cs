@@ -48,7 +48,7 @@ public class StepLoaderTests
     {
         directory.Write("good.mesh", StepFixtures.MeshFile());
         var path = directory.Write("converter.cmd", Encoding.ASCII.GetBytes(
-            $"@echo off\r\necho %3>>\"{directory.Path}\\runs.txt\"\r\n{script}\r\n"));
+            $"@echo off\r\necho %4>>\"{directory.Path}\\runs.txt\"\r\n{script}\r\n"));
         return new StepLoader(path, new StepMeshCache(Path.Combine(directory.Path, "cache")));
     }
 
@@ -139,7 +139,7 @@ public class StepLoaderTests
     public void ACrashIsTriedAgainTheCarefulWay()
     {
         using var directory = new TempDirectory();
-        var loader = StandIn(directory, $"if not \"%3\"==\"--careful\" exit 5\r\n{Succeed(directory)}");
+        var loader = StandIn(directory, $"if not \"%4\"==\"--careful\" exit 5\r\n{Succeed(directory)}");
 
         Assert.Equal(1, loader.Load(directory.Write("a.step", "content"u8.ToArray())).TriangleCount);
         Assert.Equal(2, Runs(directory).Length);

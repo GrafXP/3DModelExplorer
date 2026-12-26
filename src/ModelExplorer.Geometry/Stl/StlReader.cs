@@ -21,7 +21,7 @@ public static class StlReader
     /// <summary>Below this, thread coordination costs more than it saves.</summary>
     private const int ParallelThreshold = 64 * 1024;
 
-    public static MeshData Read(string path, CancellationToken cancellationToken = default)
+    public static MeshData Read(string path, CancellationToken cancellationToken = default, IProgress<float>? progress = null)
     {
         var info = new FileInfo(path);
         if (!info.Exists)
@@ -40,13 +40,13 @@ public static class StlReader
         {
             if (!TryReadBinaryTriangleCount(handle, info.Length, out triangleCount))
             {
-                return ReadAscii(path, cancellationToken);
+                return ReadAscii(path, cancellationToken, progress);
             }
         }
 
         return triangleCount == 0
             ? MeshData.Empty
-            : ReadBinary(path, triangleCount, cancellationToken);
+            : ReadBinary(path, triangleCount, cancellationToken, progress);
     }
 
     /// <summary>
@@ -129,7 +129,7 @@ public static class StlReader
     /// copying the whole file into managed memory first — on a 100 MB STL that
     /// is a 100 MB allocation and a full extra pass over the data saved.
     /// </summary>
-    private static unsafe MeshData ReadBinary(string path, int triangleCount, CancellationToken cancellationToken)
+    private static unsafe MeshData ReadBinary(string path, int triangleCount, CancellationToken cancellationToken, IProgress<float>? progress)
     {
         using var mmf = MemoryMappedFile.CreateFromFile(
             path, FileMode.Open, mapName: null, capacity: 0, MemoryMappedFileAccess.Read);
@@ -140,7 +140,7 @@ public static class StlReader
         try
         {
             var payload = basePointer + view.PointerOffset + BinaryPrologue;
-            return BuildFromBinary((nint)payload, triangleCount, cancellationToken);
+            return BuildFromBinary((nint)payload, triangleCount, cancellationToken, progress);
         }
         finally
         {
@@ -148,7 +148,7 @@ public static class StlReader
         }
     }
 
-    private static MeshData BuildFromBinary(nint payload, int triangleCount, CancellationToken cancellationToken)
+    private static MeshData BuildFromBinary(nint payload, int triangleCount, CancellationToken cancellationToken, IProgress<float>? progress)
     {
         var vertexCount = triangleCount * 3;
         var positions = GC.AllocateUninitializedArray<Vector3>(vertexCount);
@@ -170,6 +170,7 @@ public static class StlReader
             var gate = new object();
             var chunkSize = Math.Max(8192, triangleCount / (Environment.ProcessorCount * 8));
             var chunks = (triangleCount + chunkSize - 1) / chunkSize;
+            var finished = 0;
 
             // Handing the token to ParallelOptions matters for more than early exit:
             // it makes Parallel.For rethrow a bare OperationCanceledException instead
@@ -186,7 +187,9 @@ public static class StlReader
                 {
                     var start = chunk * chunkSize;
                     var end = Math.Min(start + chunkSize, triangleCount);
-                    return ProcessRange(payload, start, end, positions, normals, indices, local, cancellationToken);
+                    var extended = ProcessRange(payload, start, end, positions, normals, indices, local, cancellationToken);
+                    progress?.Report(Interlocked.Increment(ref finished) / (float)chunks);
+                    return extended;
                 },
                 local =>
                 {
@@ -279,7 +282,7 @@ public static class StlReader
         Unsafe.ReadUnaligned<float>(p + 4),
         Unsafe.ReadUnaligned<float>(p + 8));
 
-    private static MeshData ReadAscii(string path, CancellationToken cancellationToken)
+    private static MeshData ReadAscii(string path, CancellationToken cancellationToken, IProgress<float>? progress)
     {
         var vertices = new List<Vector3>(4096);
 
@@ -291,6 +294,7 @@ public static class StlReader
                 if ((++lineNumber & 0xFFFF) == 0)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    progress?.Report(reader.BaseStream.Position / (float)reader.BaseStream.Length);
                 }
 
                 var span = line.AsSpan().Trim();

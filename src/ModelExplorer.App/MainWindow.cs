@@ -47,6 +47,7 @@ internal sealed unsafe partial class MainWindow
     /// </summary>
     private const uint WM_APP_TEST_MOUSE = PInvoke.WM_APP + 20;
     private const nuint NoticeTimerId = 1;
+    private const nuint LoadingTimerId = 2;
 
     private static MainWindow? s_instance;
 
@@ -97,7 +98,8 @@ internal sealed unsafe partial class MainWindow
     {
         _settings = settings;
         _startupFiles = [.. files];
-        _cache = new ModelCache(_loaders.Load, PrepareMesh, ModelCache.DefaultBudget, Math.Clamp(Environment.ProcessorCount / 2, 2, 4));
+        _cache = new ModelCache((path, token, progress) => _loaders.Load(path, token, progress), PrepareMesh, ModelCache.DefaultBudget, Math.Clamp(Environment.ProcessorCount / 2, 2, 4));
+        _cache.Progressed += _ => Post(WM_APP_RUN);
         _workspace = new Workspace(_cache, PrepareMesh, PrepareDistances);
         _library = new ModelLibrary(_loaders.SupportedExtensions, ModelIndexStore.DefaultPath);
         ApplySettings();
@@ -605,9 +607,9 @@ internal sealed unsafe partial class MainWindow
             }
 
             case PInvoke.WM_TIMER:
-                if (wParam.Value == NoticeTimerId)
+                if (wParam.Value is NoticeTimerId or LoadingTimerId)
                 {
-                    PInvoke.KillTimer(hwnd, NoticeTimerId);
+                    PInvoke.KillTimer(hwnd, wParam.Value);
                     Invalidate();
                 }
 

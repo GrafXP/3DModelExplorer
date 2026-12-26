@@ -68,6 +68,15 @@ public sealed class Workspace : IDisposable
     private OrbitCamera[] _paneCameras = new OrbitCamera[MaxModels];
     private PaneRect[] _panes = [];
     private bool _fitPending;
+
+    /// <summary>The models changed and none of the new ones could be drawn yet.</summary>
+    private bool _newModels;
+
+    /// <summary>A bit per pane whose model could be drawn only after the others were framed.</summary>
+    private uint _late;
+
+    /// <summary>The shared camera as it was last framed for these models. Still the same means the user has not moved it.</summary>
+    private OrbitCamera _framed;
     private bool _syncCameras = true;
     private bool _alignCenters;
     private int _active;
@@ -202,7 +211,10 @@ public sealed class Workspace : IDisposable
         }
     }
 
-    /// <summary>Keep the camera when the models change, instead of framing the new ones.</summary>
+    /// <summary>
+    /// Keep the camera when the models change, instead of framing the new ones, as long
+    /// as it shows something of them.
+    /// </summary>
     public bool KeepView { get; set; }
 
     public OrbitCamera SharedCamera;
@@ -277,7 +289,9 @@ public sealed class Workspace : IDisposable
 
         var activeIndex = previousActive is null ? -1 : next.FindIndex(p => string.Equals(p, previousActive, StringComparison.OrdinalIgnoreCase));
         _active = activeIndex >= 0 ? activeIndex : 0;
-        _fitPending = true;
+        _newModels = true;
+        _late = 0;
+        _framed = default;
         ClearPivots();
         PruneJobs();
         if (_mode == CompareMode.Deviation)
@@ -325,11 +339,14 @@ public sealed class Workspace : IDisposable
     private void OnModelCompleted(LoadedModel model)
     {
         var changed = false;
+        var replaced = false;
         for (var i = 0; i < _requested.Length; i++)
         {
             if (ReferenceEquals(_requested[i], model) && !ReferenceEquals(_shown[i], model))
             {
+                replaced |= _shown[i] is not null;
                 _shown[i] = model;
+                _late |= 1u << i;
                 changed = true;
             }
         }
@@ -339,8 +356,13 @@ public sealed class Workspace : IDisposable
             return;
         }
 
-        _fitPending = true;
-        ClearPivots();
+        if (replaced)
+        {
+            // Picked on the model that was there before. A model that only joins the
+            // others leaves the pivot on them alone.
+            ClearPivots();
+        }
+
         if (_mode == CompareMode.Deviation)
         {
             StartDeviations();
@@ -367,28 +389,101 @@ public sealed class Workspace : IDisposable
     /// Takes the pane rectangles of this frame, and frames the models if they changed.
     /// Called by the window before it draws.
     /// </summary>
+    /// <remarks>
+    /// Models chosen together rarely finish loading together. The first that can be
+    /// drawn is framed at once; those that come later are taken into the view as long
+    /// as the user has not moved it. After that they are left to be found, unless
+    /// nothing of them can be seen: a pane that looks empty helps nobody.
+    /// </remarks>
     public void Layout(PaneRect[] panes)
     {
         _panes = panes;
-        if (_fitPending && panes.Length > 0 && LoadedModels().Any())
+        if ((!_newModels && !_fitPending && _late == 0) || panes.Length == 0 || !LoadedModels().Any())
+        {
+            return;
+        }
+
+        if (_newModels && Enumerable.Range(0, Count).Any(IsReady))
+        {
+            _newModels = false;
+            _fitPending = true;
+        }
+
+        if (_fitPending)
         {
             _fitPending = false;
-            if (!KeepView || !SharedCamera.IsSet)
+            _late = 0;
+            Frame(uint.MaxValue, KeepView, OrbitCamera.DefaultDirection);
+        }
+        else if (_late != 0 && !_newModels)
+        {
+            var late = _late;
+            _late = 0;
+            var linked = _syncCameras || _mode == CompareMode.Overlay;
+            Frame(late, linked ? !SharedCamera.SameView(_framed) : KeepView, SharedCamera.Forward);
+        }
+    }
+
+    /// <summary>
+    /// Frames the models of the panes in <paramref name="panes"/> (a bit each), which with
+    /// a shared camera means all models, seen along <paramref name="direction"/>. With
+    /// <paramref name="keep"/>, only if the camera is not set yet or shows nothing of
+    /// them, and then from the direction it has.
+    /// </summary>
+    private void Frame(uint panes, bool keep, Vector3 direction)
+    {
+        if (_syncCameras || _mode == CompareMode.Overlay)
+        {
+            if (!SharedCamera.IsSet)
             {
                 FitAll();
             }
-            else if (!_syncCameras)
+            else if (!keep)
             {
-                // Keeping the view still has to give a pane that never had one a camera.
-                for (var i = 0; i < panes.Length; i++)
-                {
-                    if (!_paneCameras[i].IsSet)
-                    {
-                        FitPane(i);
-                    }
-                }
+                FitShared(direction);
+            }
+            else if (Enumerable.Range(0, Count).Any(i => (panes >> i & 1) != 0 && IsOutOfView(i, SharedCamera)))
+            {
+                FitShared(SharedCamera.Forward);
+            }
+
+            return;
+        }
+
+        for (var i = 0; i < _panes.Length; i++)
+        {
+            if ((panes >> i & 1) == 0)
+            {
+                continue;
+            }
+
+            ref var camera = ref _paneCameras[i];
+            if (!keep || !camera.IsSet)
+            {
+                FitPane(i);
+            }
+            else if (IsOutOfView(i, camera))
+            {
+                camera = OrbitCamera.Framing(Bounds(_shown[i]!), _panes[i].Aspect, camera.Forward);
             }
         }
+    }
+
+    /// <summary>Whether a pane shows the model asked for, not the one before it or nothing.</summary>
+    private bool IsReady(int index) =>
+        _shown[index] is { IsLoaded: true, Mesh.IsEmpty: false } model && ReferenceEquals(model, _requested[index]);
+
+    private bool IsOutOfView(int index, in OrbitCamera camera)
+    {
+        var pane = _panes[Math.Min(index, _panes.Length - 1)];
+        return IsReady(index) && !camera.Shows(Bounds(_shown[index]!), pane.Width, pane.Height);
+    }
+
+    private void FitShared(Vector3 direction)
+    {
+        SharedCamera = OrbitCamera.Framing(SceneBounds(), _panes.Min(pane => pane.Aspect), direction);
+        Array.Fill(_paneCameras, SharedCamera);
+        _framed = SharedCamera;
     }
 
     /// <summary>
@@ -404,9 +499,7 @@ public sealed class Workspace : IDisposable
 
         if (_syncCameras || _mode == CompareMode.Overlay)
         {
-            var minAspect = _panes.Min(pane => pane.Aspect);
-            SharedCamera = OrbitCamera.Framing(SceneBounds(), minAspect);
-            Array.Fill(_paneCameras, SharedCamera);
+            FitShared(OrbitCamera.DefaultDirection);
             return;
         }
 
