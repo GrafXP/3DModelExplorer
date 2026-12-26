@@ -101,7 +101,7 @@ internal sealed unsafe partial class MainWindow
         _cache = new ModelCache((path, token, progress) => _loaders.Load(path, token, progress), PrepareMesh, ModelCache.DefaultBudget, Math.Clamp(Environment.ProcessorCount / 2, 2, 4));
         _cache.Progressed += _ => Post(WM_APP_RUN);
         _workspace = new Workspace(_cache, PrepareMesh, PrepareDistances);
-        _library = new ModelLibrary(_loaders.SupportedExtensions, ModelIndexStore.DefaultPath);
+        _library = new ModelLibrary(_loaders.Formats, ModelIndexStore.DefaultPath);
         ApplySettings();
     }
 

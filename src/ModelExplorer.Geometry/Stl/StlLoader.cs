@@ -3,6 +3,8 @@ namespace ModelExplorer.Geometry.Stl;
 /// <inheritdoc />
 public sealed class StlLoader : IGeometryLoader
 {
+    public string FormatName => "STL";
+
     public IReadOnlyList<string> SupportedExtensions { get; } = [".stl"];
 
     public bool CanLoad(string path) =>

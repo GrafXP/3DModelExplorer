@@ -3,6 +3,8 @@ namespace ModelExplorer.Geometry.ThreeMf;
 /// <inheritdoc />
 public sealed class ThreeMfLoader : IGeometryLoader
 {
+    public string FormatName => "3MF";
+
     public IReadOnlyList<string> SupportedExtensions { get; } = [".3mf"];
 
     public bool CanLoad(string path) =>

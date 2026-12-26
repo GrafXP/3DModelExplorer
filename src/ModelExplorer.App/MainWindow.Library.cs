@@ -68,7 +68,6 @@ internal sealed unsafe partial class MainWindow
 
         ImGui.Spacing();
         Combo("Sort", library.SortOptions, library.Sort, option => option.Label, value => library.Sort = value);
-        Combo("Format", library.ExtensionFilters, library.ExtensionFilter, option => option.Label, value => library.ExtensionFilter = value);
         Combo("Size", library.SizeFilters, library.SizeFilter, option => option.Label, value => library.SizeFilter = value);
         ImGui.Separator();
 
@@ -147,6 +146,28 @@ internal sealed unsafe partial class MainWindow
         }
     }
 
+    /// <summary>A button per file type. The lit ones are shown; with none lit, all are.</summary>
+    private void DrawFormatFilter()
+    {
+        var spacing = ImGui.GetStyle().ItemSpacing.X;
+        var end = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
+        var first = true;
+        foreach (var format in _library.Formats)
+        {
+            // On to the next line where the panel is too narrow for all of them.
+            var width = ImGui.CalcTextSize(format.Name).X + (ImGui.GetStyle().FramePadding.X * 2);
+            if (!first && ImGui.GetItemRectMax().X + spacing + width <= end)
+            {
+                ImGui.SameLine();
+            }
+
+            first = false;
+            Toggle(format.Name, _library.IsFormatPicked(format),
+                $"Show only {format.Name} files ({string.Join(", ", format.Extensions)}): {_library.CountOf(format):N0} in the library.\nSeveral types can be picked together; with none picked, all are shown.",
+                value => _library.PickFormat(format, value));
+        }
+    }
+
     private void AddFolders()
     {
         ShellActions.PickAsync(_hwnd, folders: true, filter: null, picked =>
@@ -171,6 +192,7 @@ internal sealed unsafe partial class MainWindow
             library.SearchText = _searchBuffer;
         }
 
+        DrawFormatFilter();
         ImGui.TextDisabled(library.ResultStatus);
         ImGui.SameLine();
         var right = ImGui.GetContentRegionAvail().X;

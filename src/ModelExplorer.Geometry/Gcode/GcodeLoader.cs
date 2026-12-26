@@ -3,6 +3,8 @@ namespace ModelExplorer.Geometry.Gcode;
 /// <inheritdoc />
 public sealed class GcodeLoader : IGeometryLoader
 {
+    public string FormatName => "G-code";
+
     public IReadOnlyList<string> SupportedExtensions { get; } = [".gcode", ".gco"];
 
     public bool CanLoad(string path)

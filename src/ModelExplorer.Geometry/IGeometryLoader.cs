@@ -9,6 +9,9 @@ namespace ModelExplorer.Geometry;
 /// </remarks>
 public interface IGeometryLoader
 {
+    /// <summary>What people call the format, e.g. "STEP" for .step and .stp files.</summary>
+    string FormatName { get; }
+
     /// <summary>Lower-case extensions including the leading dot, e.g. ".stl".</summary>
     IReadOnlyList<string> SupportedExtensions { get; }
 
@@ -35,6 +38,9 @@ public interface IGeometryLoader
     /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
     MeshData Load(string path, CancellationToken cancellationToken = default, IProgress<float>? progress = null);
 }
+
+/// <summary>A file format and the extensions its files have, lower case with the dot.</summary>
+public sealed record ModelFormat(string Name, IReadOnlyList<string> Extensions);
 
 /// <summary>
 /// Raised when a file cannot be interpreted as its apparent format. Distinct

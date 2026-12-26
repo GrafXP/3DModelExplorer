@@ -28,6 +28,8 @@ public sealed class StepLoader(string converterPath, StepMeshCache cache) : IGeo
     {
     }
 
+    public string FormatName => "STEP";
+
     public IReadOnlyList<string> SupportedExtensions { get; } = [".step", ".stp"];
 
     public bool IsSlow => true;
