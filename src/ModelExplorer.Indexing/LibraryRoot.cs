@@ -5,12 +5,17 @@ namespace ModelExplorer.Indexing;
 /// Null until a scan of this root has run to completion. A cancelled scan leaves
 /// it null, so the root is known to be only partly indexed.
 /// </param>
+/// <param name="ScannedExtensions">
+/// The file types the last complete scan looked for, as <see cref="IndexService"/>
+/// writes them; null when that was before they were recorded.
+/// </param>
 public sealed record LibraryRoot(
     long Id,
     string Path,
     bool IsNetwork,
     DateTime AddedUtc,
-    DateTime? LastScanUtc)
+    DateTime? LastScanUtc,
+    string? ScannedExtensions = null)
 {
     /// <summary>Leaf folder name, falling back to the whole path for a drive root.</summary>
     public string DisplayName =>

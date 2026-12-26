@@ -15,4 +15,4 @@ Do not publish exploit details in a regular GitHub issue. Use the repository's *
 
 Please include the affected version, reproduction steps, impact, and any suggested mitigation. You should receive an acknowledgement within seven days. No bounty program is currently offered.
 
-The project opens untrusted STL and 3MF files and recursively enumerates user-selected folders, so parser crashes, excessive resource consumption, path handling problems, and archive/XML issues are all considered security-relevant.
+The project opens untrusted STL, 3MF, STEP and G-code files and recursively enumerates user-selected folders, so parser crashes, excessive resource consumption, path handling problems, and archive/XML issues are all considered security-relevant.

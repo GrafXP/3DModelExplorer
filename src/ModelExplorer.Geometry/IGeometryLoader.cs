@@ -5,8 +5,7 @@ namespace ModelExplorer.Geometry;
 /// </summary>
 /// <remarks>
 /// Everything downstream — the viewer, the thumbnail renderer, the indexer —
-/// talks to this interface rather than to a specific format. Adding STEP later
-/// means adding one implementation and registering it; nothing else changes.
+/// talks to this interface rather than to a specific format.
 /// </remarks>
 public interface IGeometryLoader
 {
@@ -20,11 +19,21 @@ public interface IGeometryLoader
     bool CanLoad(string path);
 
     /// <summary>
+    /// Whether loading typically takes seconds rather than milliseconds. Work done
+    /// ahead of being asked for, such as thumbnails, runs only a few of these at once.
+    /// </summary>
+    bool IsSlow => false;
+
+    /// <summary>
     /// Reads the file into a mesh.
     /// </summary>
+    /// <param name="progress">
+    /// Told now and then how far the load has got, from 0 to 1. From any thread, and
+    /// from several at once, so a value can be lower than the one before it.
+    /// </param>
     /// <exception cref="GeometryFormatException">The file is malformed or not the expected format.</exception>
     /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
-    MeshData Load(string path, CancellationToken cancellationToken = default);
+    MeshData Load(string path, CancellationToken cancellationToken = default, IProgress<float>? progress = null);
 }
 
 /// <summary>

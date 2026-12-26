@@ -8,6 +8,6 @@ public sealed class StlLoader : IGeometryLoader
     public bool CanLoad(string path) =>
         Path.GetExtension(path.AsSpan()).Equals(".stl", StringComparison.OrdinalIgnoreCase);
 
-    public MeshData Load(string path, CancellationToken cancellationToken = default) =>
-        StlReader.Read(path, cancellationToken);
+    public MeshData Load(string path, CancellationToken cancellationToken = default, IProgress<float>? progress = null) =>
+        StlReader.Read(path, cancellationToken, progress);
 }

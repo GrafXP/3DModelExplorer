@@ -20,6 +20,12 @@ msbuild.log
 msbuild.err
 msbuild.wrn
 
+## ── Native dependencies ─────────────────────────────────────────
+# Downloaded sources, build trees and libraries: native\build-*.ps1 make them.
+native/_src/
+native/_build/
+native/occt/
+
 ## ── Visual Studio / Rider / VS Code ─────────────────────────────
 .vs/
 .vscode/

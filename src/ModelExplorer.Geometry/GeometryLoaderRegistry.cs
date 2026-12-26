@@ -1,3 +1,5 @@
+using ModelExplorer.Geometry.Gcode;
+using ModelExplorer.Geometry.Step;
 using ModelExplorer.Geometry.Stl;
 using ModelExplorer.Geometry.ThreeMf;
 
@@ -21,7 +23,7 @@ public sealed class GeometryLoaderRegistry
     }
 
     /// <summary>The registry the app runs with.</summary>
-    public static GeometryLoaderRegistry CreateDefault() => new([new StlLoader(), new ThreeMfLoader()]);
+    public static GeometryLoaderRegistry CreateDefault() => new([new StlLoader(), new ThreeMfLoader(), new StepLoader(), new GcodeLoader()]);
 
     public IReadOnlyList<string> SupportedExtensions { get; }
 
@@ -35,13 +37,19 @@ public sealed class GeometryLoaderRegistry
 
     public bool IsSupported(string path) => _loaders.Any(l => l.CanLoad(path));
 
-    public MeshData Load(string path, CancellationToken cancellationToken = default)
+    /// <inheritdoc cref="IGeometryLoader.IsSlow"/>
+    public bool IsSlow(string path) => _loaders.Any(l => l.IsSlow && l.CanLoad(path));
+
+    public MeshData Load(string path, CancellationToken cancellationToken = default) => Load(path, cancellationToken, null);
+
+    /// <inheritdoc cref="IGeometryLoader.Load"/>
+    public MeshData Load(string path, CancellationToken cancellationToken, IProgress<float>? progress)
     {
         foreach (var loader in _loaders)
         {
             if (loader.CanLoad(path))
             {
-                return loader.Load(path, cancellationToken);
+                return loader.Load(path, cancellationToken, progress);
             }
         }
 

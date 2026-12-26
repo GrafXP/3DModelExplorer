@@ -19,6 +19,12 @@ $packageDirectory = [IO.Path]::GetFullPath((Join-Path $artifactsRoot $packageNam
 $archivePath = [IO.Path]::GetFullPath((Join-Path $artifactsRoot "$packageName.zip"))
 $projectPath = Join-Path $repositoryRoot 'src\ModelExplorer.App\ModelExplorer.App.csproj'
 
+# The application builds without the STEP converter; a release does not go out without it.
+$converter = Join-Path $repositoryRoot 'native\stepmesh\bin\stepmesh.exe'
+if (-not (Test-Path -LiteralPath $converter)) {
+    throw 'The STEP converter is not built. Run native\build-occt.ps1 and native\build-stepmesh.ps1 once.'
+}
+
 $artifactsPrefix = $artifactsRoot.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
 if (-not $packageDirectory.StartsWith($artifactsPrefix, [StringComparison]::OrdinalIgnoreCase)) {
     throw "Refusing to package outside the artifacts directory: $packageDirectory"
@@ -32,10 +38,16 @@ if (Test-Path -LiteralPath $archivePath) {
     Remove-Item -LiteralPath $archivePath -Force
 }
 
+# The Native AOT toolchain finds the MSVC linker through vswhere, which the
+# Visual Studio installer puts here but not on PATH.
+$installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+if ((Test-Path $installer) -and ($env:PATH -notlike "*$installer*")) {
+    $env:PATH += ";$installer"
+}
+
 dotnet publish $projectPath `
     --configuration Release `
     --runtime $Runtime `
-    --self-contained true `
     --property:PublishProfile=win-x64 `
     --property:Version=$Version `
     --output $packageDirectory
@@ -46,6 +58,9 @@ if ($LASTEXITCODE -ne 0) {
 
 # Project-reference PDBs can still be copied even when the application profile
 # disables its own symbols. Public release archives do not ship debug symbols.
+# What remains is the executable, the native libraries it loads: cimgui,
+# cimguizmo and ImGuiImpl (the UI), e_sqlite3 (the index); and stepmesh.exe,
+# which converts STEP files.
 Get-ChildItem -LiteralPath $packageDirectory -Filter '*.pdb' -File -Recurse |
     Remove-Item -Force
 
@@ -60,6 +75,9 @@ $documents = @(
 foreach ($document in $documents) {
     Copy-Item -LiteralPath (Join-Path $repositoryRoot $document) -Destination $packageDirectory
 }
+
+# stepmesh.exe contains OpenCASCADE, whose license has to go with it.
+Copy-Item -LiteralPath (Join-Path $repositoryRoot 'licenses') -Destination $packageDirectory -Recurse
 
 Compress-Archive -LiteralPath $packageDirectory -DestinationPath $archivePath -CompressionLevel Optimal
 

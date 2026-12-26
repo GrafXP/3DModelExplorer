@@ -8,6 +8,6 @@ public sealed class ThreeMfLoader : IGeometryLoader
     public bool CanLoad(string path) =>
         Path.GetExtension(path.AsSpan()).Equals(".3mf", StringComparison.OrdinalIgnoreCase);
 
-    public MeshData Load(string path, CancellationToken cancellationToken = default) =>
-        ThreeMfReader.Read(path, cancellationToken);
+    public MeshData Load(string path, CancellationToken cancellationToken = default, IProgress<float>? progress = null) =>
+        ThreeMfReader.Read(path, cancellationToken, progress);
 }

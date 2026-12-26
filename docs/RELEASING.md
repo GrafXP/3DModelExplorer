@@ -1,6 +1,6 @@
 # Release process
 
-Releases use semantic versions and ship as a portable, self-contained Windows x64 ZIP.
+Releases use semantic versions and ship as a portable Windows x64 ZIP: one native executable, the native libraries it loads, and the STEP converter.
 
 ## Prepare
 
@@ -18,6 +18,15 @@ dotnet test ModelExplorer.slnx --configuration Release
 
 ## Package
 
+The release is compiled ahead of time to native code. Besides the .NET 10 SDK this needs the MSVC linker: Visual Studio or the Build Tools with the "Desktop development with C++" workload.
+
+The STEP converter has to be built first, once per change to `native/`:
+
+```powershell
+./native/build-occt.ps1
+./native/build-stepmesh.ps1
+```
+
 ```powershell
 ./scripts/Publish-Release.ps1 -Version 1.0.0
 ```
@@ -30,7 +39,7 @@ This produces `artifacts/3DModelExplorer-1.0.0-win-x64.zip`. Extract the archive
 2. Create an annotated `v1.0.0` tag at that commit and push it.
 3. Create a GitHub Release from the tag.
 4. Use the matching CHANGELOG section as release notes.
-5. Attach the generated ZIP as a binary asset.
+5. Attach the generated ZIP as a binary asset, and `native/_src/OCCT-8_0_2.tar.gz` beside it: `stepmesh.exe` contains OpenCASCADE, and the LGPL wants its source offered in the same place.
 6. Verify the asset can be downloaded and its SHA-256 hash matches the local artifact.
 
 Do not include local model files, the SQLite index, thumbnail caches, PDB files, or signing credentials in an artifact.

@@ -55,7 +55,7 @@ public sealed class ModelIndexStore : IDisposable
         {
             using var command = _connection.CreateCommand();
             command.CommandText =
-                "SELECT id, path, is_network, added_utc, last_scan_utc FROM roots ORDER BY path;";
+                "SELECT id, path, is_network, added_utc, last_scan_utc, scanned_extensions FROM roots ORDER BY path;";
 
             var roots = new List<LibraryRoot>();
             using var reader = command.ExecuteReader();
@@ -83,7 +83,7 @@ public sealed class ModelIndexStore : IDisposable
                 INSERT INTO roots (path, is_network, added_utc)
                 VALUES ($path, $network, $added)
                 ON CONFLICT(path) DO UPDATE SET is_network = excluded.is_network
-                RETURNING id, path, is_network, added_utc, last_scan_utc;
+                RETURNING id, path, is_network, added_utc, last_scan_utc, scanned_extensions;
                 """;
             command.Parameters.AddWithValue("$path", path);
             command.Parameters.AddWithValue("$network", isNetwork ? 1 : 0);
@@ -128,14 +128,15 @@ public sealed class ModelIndexStore : IDisposable
         }
     }
 
-    /// <summary>Records that a root has been scanned end to end.</summary>
-    public void MarkScanned(long rootId, DateTime utc)
+    /// <summary>Records that a root has been scanned end to end, and for which file types.</summary>
+    public void MarkScanned(long rootId, DateTime utc, string extensions)
     {
         lock (_gate)
         {
             using var command = _connection.CreateCommand();
-            command.CommandText = "UPDATE roots SET last_scan_utc = $t WHERE id = $id;";
+            command.CommandText = "UPDATE roots SET last_scan_utc = $t, scanned_extensions = $extensions WHERE id = $id;";
             command.Parameters.AddWithValue("$t", utc.Ticks);
+            command.Parameters.AddWithValue("$extensions", extensions);
             command.Parameters.AddWithValue("$id", rootId);
             command.ExecuteNonQuery();
         }
@@ -252,7 +253,8 @@ public sealed class ModelIndexStore : IDisposable
         reader.GetString(1),
         reader.GetInt64(2) != 0,
         new DateTime(reader.GetInt64(3), DateTimeKind.Utc),
-        reader.IsDBNull(4) ? null : new DateTime(reader.GetInt64(4), DateTimeKind.Utc));
+        reader.IsDBNull(4) ? null : new DateTime(reader.GetInt64(4), DateTimeKind.Utc),
+        reader.IsDBNull(5) ? null : reader.GetString(5));
 
     private void Configure()
     {
@@ -289,6 +291,14 @@ public sealed class ModelIndexStore : IDisposable
 
             CREATE UNIQUE INDEX IF NOT EXISTS ux_files_root_path ON files(root_id, relative_path);
             """);
+
+        // Added after 1.0. SQLite has no "ADD COLUMN IF NOT EXISTS".
+        using var command = _connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('roots') WHERE name = 'scanned_extensions';";
+        if (command.ExecuteScalar() is 0L)
+        {
+            Execute("ALTER TABLE roots ADD COLUMN scanned_extensions TEXT;");
+        }
     }
 
     private void Execute(string sql)

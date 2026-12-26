@@ -31,6 +31,8 @@ public sealed class IndexService : IDisposable
     private readonly ModelIndexStore _store;
     private readonly string[] _extensions;
 
+    private string ScannedExtensions => string.Join(' ', _extensions.Order(StringComparer.Ordinal));
+
     public IndexService(ModelIndexStore store, IReadOnlyList<string> extensions)
     {
         _store = store;
@@ -38,6 +40,17 @@ public sealed class IndexService : IDisposable
     }
 
     public Task<IReadOnlyList<LibraryRoot>> GetRootsAsync() => Task.Run(_store.GetRoots);
+
+    /// <summary>
+    /// The roots whose last complete scan did not look for every file type known now,
+    /// because this version of the application opens more of them than the last did.
+    /// </summary>
+    /// <remarks>
+    /// Without those that cannot be reached at the moment: a scan replaces what is
+    /// known about a root, and must not do so with nothing because a drive is unplugged.
+    /// </remarks>
+    public Task<IReadOnlyList<LibraryRoot>> GetOutdatedRootsAsync() => Task.Run<IReadOnlyList<LibraryRoot>>(() =>
+        [.. _store.GetRoots().Where(root => root.LastScanUtc is not null && root.ScannedExtensions != ScannedExtensions && Directory.Exists(root.Path))]);
 
     public Task<LibraryRoot> AddRootAsync(string path) => Task.Run(() =>
     {
@@ -145,7 +158,7 @@ public sealed class IndexService : IDisposable
                 {
                     foreach (var root in roots)
                     {
-                        _store.MarkScanned(root.Id, completed);
+                        _store.MarkScanned(root.Id, completed, ScannedExtensions);
                     }
                 },
                 CancellationToken.None);

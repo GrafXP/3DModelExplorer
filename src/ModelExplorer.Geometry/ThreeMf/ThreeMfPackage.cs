@@ -83,10 +83,18 @@ internal sealed class ThreeMfPackage
 
     private readonly Dictionary<string, ZipArchiveEntry> _entries;
     private readonly Dictionary<string, ModelPart> _parts = new(StringComparer.Ordinal);
+    private readonly IProgress<float>? _progress;
+    private readonly long _modelBytes;
+    private long _bytesRead;
 
-    public ThreeMfPackage(ZipArchive archive, string fileName)
+    public ThreeMfPackage(ZipArchive archive, string fileName, IProgress<float>? progress = null)
     {
         FileName = fileName;
+        _progress = progress;
+
+        // Unpacked sizes, as the archive's directory states them. Only good for showing
+        // how far along it is: a package need not use every part, or can misstate them.
+        _modelBytes = archive.Entries.Where(entry => entry.FullName.EndsWith(".model", StringComparison.OrdinalIgnoreCase)).Sum(entry => entry.Length);
 
         _entries = new Dictionary<string, ZipArchiveEntry>(archive.Entries.Count, StringComparer.Ordinal);
         foreach (var entry in archive.Entries)
@@ -157,6 +165,17 @@ internal sealed class ThreeMfPackage
         return part;
     }
 
+    private void CountRead(int bytes)
+    {
+        // Once per 256 KB: the XML reader asks for a few kilobytes at a time.
+        var before = _bytesRead;
+        _bytesRead += bytes;
+        if (before >> 18 != _bytesRead >> 18 && _modelBytes > 0)
+        {
+            _progress?.Report(Math.Min(_bytesRead / (float)_modelBytes, 1));
+        }
+    }
+
     public ModelObject GetObject(in ObjectKey key, CancellationToken cancellationToken)
     {
         var part = GetPart(key.Part, cancellationToken);
@@ -213,7 +232,7 @@ internal sealed class ThreeMfPackage
         var part = new ModelPart { Name = partName };
         var directory = DirectoryOf(partName);
 
-        using var stream = entry.Open();
+        using var stream = new CountingStream(entry.Open(), CountRead);
         using var reader = XmlReader.Create(stream, XmlSettings);
 
         ModelObject? current = null;

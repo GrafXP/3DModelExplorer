@@ -204,7 +204,7 @@ public class StlReaderTests
 
         Assert.True(registry.IsSupported(path));
         Assert.True(registry.IsSupported("SHOUTING.STL"));
-        Assert.False(registry.IsSupported("model.step"));
+        Assert.False(registry.IsSupported("model.obj"));
         Assert.Equal(StlFixtures.CubeTriangleCount, registry.Load(path).TriangleCount);
     }
 }
