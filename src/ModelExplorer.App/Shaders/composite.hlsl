@@ -21,5 +21,5 @@ float4 ps_composite(float4 position : SV_Position) : SV_Target
     if (reveal >= 0.9999)
         discard;
     float4 sum = accumulation.Load(texel);
-    return float4(sum.rgb / max(sum.a, 1e-5), 1 - reveal);
+    return float4(sum.rgb / max(sum.a, 1e-5), min(1 - reveal, color.a));  // color.a: how solid it may get
 }

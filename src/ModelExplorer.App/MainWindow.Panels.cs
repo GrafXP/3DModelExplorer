@@ -1,7 +1,10 @@
 using System.Numerics;
 using Hexa.NET.ImGui;
+using ModelExplorer.App.Render;
 using ModelExplorer.Core;
+using ModelExplorer.Core.Models;
 using ModelExplorer.Core.Viewing;
+using ModelExplorer.Geometry.Compare;
 using ModelExplorer.Geometry.Gcode;
 
 namespace ModelExplorer.App;
@@ -245,6 +248,156 @@ internal sealed unsafe partial class MainWindow
         ImGui.End();
     }
 
+    /// <summary>The differences as a list, largest first. A click goes to one.</summary>
+    private void DrawChangesWindow(DifferenceView view)
+    {
+        const int Most = 200;
+        var changes = view.Result.Changes;
+        ImGui.SetNextWindowPos(new Vector2(_viewRect.Right - (12 * Scale), _viewRect.Y + (12 * Scale)), ImGuiCond.FirstUseEver, new Vector2(1, 0));
+        ImGui.SetNextWindowSizeConstraints(new Vector2(330, 0) * Scale, new Vector2(560, 420) * Scale);
+        ImGui.SetNextWindowBgAlpha(0.94f);
+        if (ImGui.Begin("Changes", ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoDocking))
+        {
+            if (ImGui.Button("Previous"))
+            {
+                _workspace.StepChange(-1);
+            }
+
+            ImGui.SetItemTooltip("Shift+N");
+            ImGui.SameLine();
+            if (ImGui.Button("Next"))
+            {
+                _workspace.StepChange(1);
+            }
+
+            ImGui.SetItemTooltip("N");
+            ImGui.SameLine();
+            if (ImGui.Button("Whole model"))
+            {
+                _workspace.SelectChange(-1);
+                Fit();
+            }
+
+            ImGui.SetItemTooltip("F");
+            if (ImGui.BeginTable("changes", 4, ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingFixedFit))
+            {
+                ImGui.TableSetupColumn("Change");
+                ImGui.TableSetupColumn("Size");
+                ImGui.TableSetupColumn("Depth");
+                ImGui.TableSetupColumn("Volume");
+                ImGui.TableHeadersRow();
+                for (var i = 0; i < Math.Min(changes.Count, Most); i++)
+                {
+                    var change = changes[i];
+                    var color = change.Kind switch
+                    {
+                        ChangeKind.Added => new Vector4(SceneRenderer.AddedColor, 1),
+                        ChangeKind.Removed => new Vector4(SceneRenderer.RemovedColor, 1),
+                        _ => new Vector4(0.96f, 0.78f, 0.30f, 1),
+                    };
+                    ImGui.TableNextRow();
+                    ImGui.TableSetColumnIndex(0);
+                    ImGui.PushStyleColor(ImGuiCol.Text, color);
+                    if (ImGui.Selectable($"{i + 1}  {change.Kind}", i == _workspace.SelectedChange, ImGuiSelectableFlags.SpanAllColumns))
+                    {
+                        _workspace.SelectChange(i);
+                    }
+
+                    ImGui.PopStyleColor();
+                    ImGui.TableSetColumnIndex(1);
+                    var size = change.Bounds.Size;
+                    ImGui.TextUnformatted($"{size.X:0.0} × {size.Y:0.0} × {size.Z:0.0}");
+                    ImGui.TableSetColumnIndex(2);
+                    ImGui.TextUnformatted($"{change.Depth:0.00} mm");
+                    ImGui.TableSetColumnIndex(3);
+                    ImGui.TextUnformatted(change.Volume is { } volume ? FormatVolume(volume) : string.Empty);
+                }
+
+                ImGui.EndTable();
+            }
+
+            if (changes.Count > Most)
+            {
+                ImGui.TextDisabled($"and {changes.Count - Most:N0} smaller ones");
+            }
+        }
+
+        ImGui.End();
+    }
+
+    private static string FormatVolume(double cubicMillimetres) =>
+        cubicMillimetres >= 1000 ? $"{cubicMillimetres / 1000:N2} cm³" : $"{cubicMillimetres:0.0} mm³";
+
+    /// <summary>What the shown models measure, a column each, and by how much they differ from the first of the pair.</summary>
+    private void DrawNumbersWindow()
+    {
+        ImGui.SetNextWindowPos(new Vector2(_viewRect.X + (12 * Scale), _viewRect.Bottom - (100 * Scale)), ImGuiCond.FirstUseEver, new Vector2(0, 1));
+        ImGui.SetNextWindowBgAlpha(0.94f);
+        if (ImGui.Begin("Numbers", ref _showNumbers, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoDocking))
+        {
+            var reference = _workspace.Pair?.Before ?? 0;
+            int[] order = [reference, .. Enumerable.Range(0, _workspace.Count).Where(i => i != reference)];
+            var models = order.Select(i => _workspace.Shown(i)).Where(model => model is { IsLoaded: true, Mesh.IsEmpty: false }).Select(model => model!).ToList();
+            if (models.Count > 0 && ImGui.BeginTable("numbers", models.Count + 1, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.SizingFixedFit))
+            {
+                ImGui.TableSetupColumn(string.Empty);
+                foreach (var model in models)
+                {
+                    ImGui.TableSetupColumn(model.Name);
+                }
+
+                ImGui.TableHeadersRow();
+                Row("Width X", model => model.Mesh!.Bounds.Size.X, value => $"{value:0.00} mm");
+                Row("Depth Y", model => model.Mesh!.Bounds.Size.Y, value => $"{value:0.00} mm");
+                Row("Height Z", model => model.Mesh!.Bounds.Size.Z, value => $"{value:0.00} mm");
+                Row("Volume", model => model.Mesh!.Toolpath is null ? model.Measures?.Volume : null, FormatVolume);
+                Row("Surface", model => model.Measures?.Area, value => $"{value / 100:N2} cm²");
+                Row("Triangles", model => model.Mesh!.TriangleCount is > 0 and var count ? count : null, value => $"{value:N0}");
+                Row("Plastic", model => model.Mesh!.Toolpath is not null ? model.Measures?.Volume : null, FormatVolume);
+                Row("Weight in PLA", model => model.Mesh!.Toolpath is not null ? model.Measures?.Volume * 0.00124 : null, value => $"{value:N1} g");
+                Row("Printed path", model => model.Measures?.PathLength, value => $"{value / 1000:N1} m");
+                Row("Layers", model => model.Mesh!.Toolpath?.LayerHeights.Length, value => $"{value:N0}");
+                ImGui.EndTable();
+            }
+
+            void Row(string label, Func<LoadedModel, double?> measure, Func<double, string> format)
+            {
+                var values = models.Select(measure).ToList();
+                if (values.All(value => value is null))
+                {
+                    return;
+                }
+
+                ImGui.TableNextRow();
+                ImGui.TableSetColumnIndex(0);
+                ImGui.TextDisabled(label);
+                for (var i = 0; i < values.Count; i++)
+                {
+                    ImGui.TableSetColumnIndex(i + 1);
+                    if (values[i] is not { } value)
+                    {
+                        ImGui.TextDisabled("–");
+                        ImGui.SetItemTooltip("Not closed, or not for this type of file");
+                        continue;
+                    }
+
+                    ImGui.TextUnformatted(format(value));
+                    if (i > 0 && values[0] is { } first && format(first) != format(value))
+                    {
+                        var sign = value > first ? "+" : "−";
+                        var percent = first != 0 ? $"  {sign}{Math.Abs(value - first) / Math.Abs(first) * 100:0.0} %" : string.Empty;
+                        ImGui.SameLine();
+                        ImGui.PushStyleColor(ImGuiCol.Text, ColorActiveText);
+                        ImGui.TextUnformatted($"{sign}{format(Math.Abs(value - first))}{percent}");
+                        ImGui.PopStyleColor();
+                    }
+                }
+            }
+        }
+
+        ImGui.End();
+    }
+
     // ------------------------------------------------------------------ settings
 
     private void ApplySettings()
@@ -261,7 +414,9 @@ internal sealed unsafe partial class MainWindow
         }
 
         _workspace.SyncCameras = s.SyncCameras;
-        _workspace.AlignCenters = s.AlignCenters;
+        _workspace.Align = Enum.TryParse<ModelAlign>(s.Align, out var align) ? align : ModelAlign.AsInFiles;
+        _workspace.RestOpacity = Math.Clamp(s.RestOpacity, 0, 1);
+        _showNumbers = s.ShowNumbers;
         _workspace.KeepView = s.KeepView;
         _workspace.Mode = Enum.TryParse<CompareMode>(s.CompareMode, out var mode) ? mode : CompareMode.Separate;
         _workspace.Tolerance = s.Tolerance;
@@ -303,7 +458,9 @@ internal sealed unsafe partial class MainWindow
         s.ThumbnailSize = _thumbnailSize;
         s.Sort = Math.Max(0, _library.SortOptions.ToList().IndexOf(_library.Sort));
         s.SyncCameras = _workspace.SyncCameras;
-        s.AlignCenters = _workspace.AlignCenters;
+        s.Align = _workspace.Align.ToString();
+        s.RestOpacity = _workspace.RestOpacity;
+        s.ShowNumbers = _showNumbers;
         s.KeepView = _workspace.KeepView;
         s.CompareMode = _workspace.Mode.ToString();
         s.Tolerance = _workspace.Tolerance;

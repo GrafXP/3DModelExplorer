@@ -50,6 +50,19 @@ internal struct ToolpathConstants
     }
 }
 
+/// <summary>How one version of a model is told from the other. Matches cbuffer Difference in differences.hlsl.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct DifferenceConstants
+{
+    public Vector3 ToOther;
+    public float Tolerance;
+    public Vector4 Added, Removed;
+    public Vector3 OtherLow;
+    public uint IsAfter;
+    public Vector3 OtherHigh;
+    public uint Solid;
+}
+
 /// <summary>
 /// A model to draw: its buffers, where it is moved to, how it is coloured, and the
 /// plane cutting it. <paramref name="Gpu"/> is a <see cref="GpuMesh"/> or a <see cref="GpuToolpath"/>.
@@ -63,10 +76,16 @@ internal sealed unsafe class SceneRenderer : IDisposable
 {
     public static readonly Vector3 Background = new(0x1A / 255f, 0x1A / 255f, 0x1A / 255f);
 
-    private const uint FlagClip = 1, FlagFlat = 2, FlagHeatmap = 4, FlagUnlit = 8;
+    private const uint FlagClip = 1, FlagFlat = 2, FlagUnlit = 8;
 
     /// <summary>D3D11_COLOR_WRITE_ENABLE_ALL: red, green, blue and alpha.</summary>
     private const byte WriteAll = 0x0F;
+
+    /// <summary>What was added and what was removed, as in every list of changes.</summary>
+    public static readonly Vector3 AddedColor = new(0.24f, 0.80f, 0.42f), RemovedColor = new(0.94f, 0.30f, 0.27f);
+
+    /// <summary>The unchanged rest around them.</summary>
+    public static readonly Vector3 RestColor = new(0.70f, 0.74f, 0.80f);
 
     private static readonly Vector4 CutColor = new(1f, 0.59f, 0.24f, 1f);
     private static readonly Vector4 BoxColor = new(0x4D / 255f, 0xD0 / 255f, 0xE1 / 255f, 1f);
@@ -77,9 +96,9 @@ internal sealed unsafe class SceneRenderer : IDisposable
 
     private readonly GraphicsDevice _gpu;
     private ID3D11VertexShader* _meshVs, _toolpathVs, _lineVs, _compositeVs;
-    private ID3D11PixelShader* _meshPs, _toolpathPs, _overlayPs, _linePs, _compositePs;
+    private ID3D11PixelShader* _meshPs, _toolpathPs, _differencesPs, _overlayPs, _linePs, _compositePs;
     private ID3D11InputLayout* _meshLayout, _lineLayout;
-    private ID3D11Buffer* _frameBuffer, _objectBuffer, _toolpathBuffer, _beadIndices;
+    private ID3D11Buffer* _frameBuffer, _objectBuffer, _toolpathBuffer, _differenceBuffer, _beadIndices;
     private ID3D11RasterizerState* _solid, _wireframe, _edges;
     private ID3D11DepthStencilState* _depthWrite, _depthRead, _depthOff;
     private ID3D11BlendState* _alphaBlend, _oitBlend;
@@ -106,6 +125,7 @@ internal sealed unsafe class SceneRenderer : IDisposable
         _compositeVs = CreateVertexShader(device, Shaders.CompositeVs);
         _meshPs = CreatePixelShader(device, Shaders.MeshPs);
         _toolpathPs = CreatePixelShader(device, Shaders.ToolpathPs);
+        _differencesPs = CreatePixelShader(device, Shaders.DifferencesPs);
         _overlayPs = CreatePixelShader(device, Shaders.MeshOverlayPs);
         _linePs = CreatePixelShader(device, Shaders.LinePs);
         _compositePs = CreatePixelShader(device, Shaders.CompositePs);
@@ -114,6 +134,7 @@ internal sealed unsafe class SceneRenderer : IDisposable
         _frameBuffer = CreateConstantBuffer(device, sizeof(FrameConstants));
         _objectBuffer = CreateConstantBuffer(device, sizeof(ObjectConstants));
         _toolpathBuffer = CreateConstantBuffer(device, sizeof(ToolpathConstants));
+        _differenceBuffer = CreateConstantBuffer(device, sizeof(DifferenceConstants));
         _beadIndices = GpuMesh.CreateBuffer(device, MemoryMarshal.AsBytes(GpuToolpath.BeadIndices), D3D11_BIND_FLAG.D3D11_BIND_INDEX_BUFFER);
 
         // Nothing is culled: an STL's winding cannot be trusted, and the cut
@@ -172,12 +193,20 @@ internal sealed unsafe class SceneRenderer : IDisposable
     }
 
     /// <summary>
-    /// Draws a model as the appearance settings say: solid, with edges, or as a
-    /// wireframe; optionally cut by <paramref name="clip"/> (the GPU preview) or
-    /// coloured by <paramref name="distances"/>.
+    /// Limits what is drawn in the pane from here on to a part of its width, from 0 to 1.
+    /// The view stays the same: the rest is only not drawn.
     /// </summary>
-    public void DrawModel(GpuMesh mesh, Vector3 offset, Appearance appearance, Plane? clip = null,
-        GpuDistances? distances = null, float tolerance = 0, float maximum = 0)
+    public void LimitTo(float from, float to)
+    {
+        var left = _pane.X + (int)MathF.Round(_pane.Width * from);
+        _gpu.SetScissor(left, _pane.Y, _pane.X + (int)MathF.Round(_pane.Width * to) - left, _pane.Height);
+    }
+
+    /// <summary>
+    /// Draws a model as the appearance settings say: solid, with edges, or as a
+    /// wireframe; optionally cut by <paramref name="clip"/> (the GPU preview).
+    /// </summary>
+    public void DrawModel(GpuMesh mesh, Vector3 offset, Appearance appearance, Plane? clip = null)
     {
         var shading = appearance.Shading;
         var color = appearance.Color;
@@ -187,16 +216,14 @@ internal sealed unsafe class SceneRenderer : IDisposable
             Color = new Vector4(color.Color, 1),
             EdgeColor = new Vector4(color.EdgeColor, 1),
             ClipPlane = clip is { } plane ? new Vector4(plane.Normal, plane.D) : Vector4.Zero,
-            Material = new Vector4(shading.SpecularStrength, shading.Shininess, tolerance, maximum),
-            Flags = (clip is null ? 0 : FlagClip) | (shading.FlatShading ? FlagFlat : 0) | (distances is null ? 0 : FlagHeatmap),
+            Material = new Vector4(shading.SpecularStrength, shading.Shininess, 0, 0),
+            Flags = (clip is null ? 0 : FlagClip) | (shading.FlatShading ? FlagFlat : 0),
         };
 
         var context = _gpu.Context;
         BindMeshPipeline(_meshPs);
         SetBlend(null);
         context->OMSetDepthStencilState(_depthWrite, 0);
-        var view = distances is null ? null : distances.View;
-        context->PSSetShaderResources(0, 1, &view);
 
         if (shading.Wireframe)
         {
@@ -215,9 +242,54 @@ internal sealed unsafe class SceneRenderer : IDisposable
                 DrawChunks(mesh, constants);
             }
         }
+    }
 
-        view = null;
-        context->PSSetShaderResources(0, 1, &view);
+    /// <summary>
+    /// Draws of one version of a model what the other does not have, or has where this one
+    /// does not. Both versions have to be drawn to see all of it.
+    /// </summary>
+    /// <param name="after">Whether to draw the version after, not the one before.</param>
+    /// <param name="otherOffset">Where the other version is moved to.</param>
+    public void DrawDifferences(GpuDifferences differences, bool after, Vector3 offset, Vector3 otherOffset, float tolerance,
+        bool showAdded, bool showRemoved, Appearance appearance, Plane? clip)
+    {
+        if (differences.IsDisposed || (after ? differences.AfterPatches : differences.BeforePatches) is not { } patches)
+        {
+            return;
+        }
+
+        var other = after ? differences.Before : differences.After;
+        Upload(_differenceBuffer, new DifferenceConstants
+        {
+            ToOther = -otherOffset,
+            Tolerance = tolerance,
+            Added = new Vector4(AddedColor, showAdded ? 1 : 0),
+            Removed = new Vector4(RemovedColor, showRemoved ? 1 : 0),
+            OtherLow = other.Index.Bounds.Min,
+            OtherHigh = other.Index.Bounds.Max,
+            IsAfter = after ? 1u : 0,
+            Solid = differences.Before.Measures.IsClosed && differences.After.Measures.IsClosed ? 1u : 0,
+        });
+
+        var context = _gpu.Context;
+        BindMeshPipeline(_differencesPs);
+        SetBlend(null);
+        context->OMSetDepthStencilState(_depthWrite, 0);
+        context->RSSetState(_solid);
+        var buffer = _differenceBuffer;
+        context->PSSetConstantBuffers(3, 1, &buffer);
+        var views = stackalloc ID3D11ShaderResourceView*[4];
+        differences.ViewsFor(after, views);
+        context->PSSetShaderResources(2, 4, views);
+        DrawChunks(patches, new ObjectConstants
+        {
+            World = Matrix4x4.CreateTranslation(offset),
+            ClipPlane = clip is { } plane ? new Vector4(plane.Normal, plane.D) : Vector4.Zero,
+            Material = new Vector4(appearance.Shading.SpecularStrength, appearance.Shading.Shininess, 0, 0),
+            Flags = (clip is null ? 0 : FlagClip) | (appearance.Shading.FlatShading ? FlagFlat : 0),
+        });
+        views[0] = views[1] = views[2] = views[3] = null;
+        context->PSSetShaderResources(2, 4, views);
     }
 
     /// <summary>
@@ -244,7 +316,8 @@ internal sealed unsafe class SceneRenderer : IDisposable
     /// Draws several models see-through over each other, each in its own colour,
     /// blended without sorting, then lays the result over the pane.
     /// </summary>
-    public void DrawOverlay(ReadOnlySpan<ModelDraw> models, Appearance appearance, ToolpathView view)
+    /// <param name="most">How solid many layers behind each other can get at most.</param>
+    public void DrawOverlay(ReadOnlySpan<ModelDraw> models, Appearance appearance, ToolpathView view, float most = 1)
     {
         if (models.IsEmpty)
         {
@@ -289,7 +362,7 @@ internal sealed unsafe class SceneRenderer : IDisposable
         // Back into the pane, over whatever was drawn there before.
         _gpu.BindScene();
         _gpu.SetViewport(_pane.X, _pane.Y, _pane.Width, _pane.Height);
-        Upload(_objectBuffer, new ObjectConstants { PaneOrigin = new Vector2(_pane.X, _pane.Y) });
+        Upload(_objectBuffer, new ObjectConstants { PaneOrigin = new Vector2(_pane.X, _pane.Y), Color = new Vector4(0, 0, 0, most) });
         context->IASetInputLayout(null);
         context->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY.D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         context->VSSetShader(_compositeVs, null, 0);
@@ -358,6 +431,7 @@ internal sealed unsafe class SceneRenderer : IDisposable
         Release(ref _frameBuffer);
         Release(ref _objectBuffer);
         Release(ref _toolpathBuffer);
+        Release(ref _differenceBuffer);
         Release(ref _beadIndices);
         Release(ref _meshLayout);
         Release(ref _lineLayout);
@@ -367,6 +441,7 @@ internal sealed unsafe class SceneRenderer : IDisposable
         Release(ref _compositeVs);
         Release(ref _meshPs);
         Release(ref _toolpathPs);
+        Release(ref _differencesPs);
         Release(ref _overlayPs);
         Release(ref _linePs);
         Release(ref _compositePs);

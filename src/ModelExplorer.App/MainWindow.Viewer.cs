@@ -16,7 +16,7 @@ internal sealed unsafe partial class MainWindow
 {
     private enum MouseButton { Left, Middle, Right }
 
-    private enum DragKind { None, Orbit, Pan, Zoom }
+    private enum DragKind { None, Orbit, Pan, Zoom, Divider }
 
     private const uint ColorActive = 0xFFF59621;     // #2196F5, the accent blue (ABGR)
     private const uint ColorPaneBorder = 0xFF2E2E2E;
@@ -27,6 +27,8 @@ internal sealed unsafe partial class MainWindow
     private const uint ColorDimension = 0xFFE1D04D;
     private const uint ColorPivot = 0xFF268CFF;
     private const uint ColorProgressTrack = 0xFF3A3A3A;
+    private const uint ColorPlateSolid = 0xFF202020;
+    private const uint ColorActiveText = 0xFFFFC27A;
 
     private PaneRect _viewRect;
     private PaneRect[] _panes = [];
@@ -78,58 +80,136 @@ internal sealed unsafe partial class MainWindow
                 continue;
             }
 
-            if (_workspace.Mode == CompareMode.Overlay)
+            switch (_workspace.View)
             {
-                RenderOverlayPane(renderer, _panes[p], camera, appearance);
-                continue;
+                case CompareMode.Overlay:
+                    RenderOverlayPane(renderer, _panes[p], camera, appearance);
+                    break;
+                case CompareMode.Differences:
+                    RenderDifferencesPane(renderer, _panes[p], camera, appearance);
+                    break;
+                case CompareMode.Swipe when _workspace.Pair is var (before, after):
+                    RenderModel(renderer, before, _panes[p], camera, appearance, 0, _workspace.SwipePosition);
+                    RenderModel(renderer, after, _panes[p], camera, appearance, _workspace.SwipePosition, 1);
+                    break;
+                case CompareMode.Blink:
+                    RenderModel(renderer, _workspace.Active, _panes[p], camera, appearance);
+                    break;
+                default:
+                    RenderModel(renderer, p, _panes[p], camera, appearance);
+                    break;
             }
+        }
+    }
 
-            if (_workspace.Shown(p) is not { IsLoaded: true, Gpu: { } gpuModel, Mesh: { } mesh } model)
-            {
-                continue;
-            }
+    /// <summary>Draws one model with everything that goes with it, in all of a pane or in part of its width.</summary>
+    private void RenderModel(SceneRenderer renderer, int index, PaneRect pane, in OrbitCamera camera, Appearance appearance, float from = 0, float to = 1)
+    {
+        if (_workspace.Shown(index) is not { IsLoaded: true, Gpu: { } gpuModel, Mesh: { } mesh } model)
+        {
+            return;
+        }
 
-            var offset = _workspace.Offset(model);
-            var cut = _workspace.CutResult(p);
-            var deviation = _workspace.Deviation(p);
-            var drawnBounds = DrawnBounds(model, cut);
-            var plateCenter = _workspace.PlateCenter(model, drawnBounds);
-            renderer.BeginPane(_panes[p], camera, appearance, SceneBounds(FullBounds(model, drawnBounds), plateCenter));
+        var offset = _workspace.Offset(model);
+        var cut = _workspace.CutResult(index);
+        var drawnBounds = DrawnBounds(model, cut);
+        var plateCenter = _workspace.PlateCenter(model, drawnBounds);
+        renderer.BeginPane(pane, camera, appearance, SceneBounds(FullBounds(model, drawnBounds), plateCenter));
+        renderer.LimitTo(from, to);
 
-            if (gpuModel is GpuToolpath toolpath)
-            {
-                renderer.DrawToolpath(toolpath, _workspace.ToolpathView, offset, appearance,
-                    clip: _workspace.CutEnabled ? _workspace.CutPlane(model) : null);
-            }
-            else if (deviation is not null || cut is not { Gpu: GpuMesh })
-            {
-                // The deviation colours belong to the original triangles, so a cut
-                // model in the deviation view keeps the clipped original.
-                renderer.DrawModel((GpuMesh)gpuModel, offset, appearance,
-                    clip: _workspace.CutEnabled ? _workspace.CutPlane(model) : null,
-                    distances: deviation?.Gpu as GpuDistances,
-                    tolerance: _workspace.Tolerance,
-                    maximum: _workspace.DeviationMaximum);
-            }
-            else
-            {
-                renderer.DrawModel((GpuMesh)cut.Gpu!, offset, appearance);
-            }
+        Plane? clip = _workspace.CutEnabled ? _workspace.CutPlane(model) : null;
+        if (gpuModel is GpuToolpath toolpath)
+        {
+            renderer.DrawToolpath(toolpath, _workspace.ToolpathView, offset, appearance, clip);
+        }
+        else if (cut is { Gpu: GpuMesh solid })
+        {
+            renderer.DrawModel(solid, offset, appearance);
+        }
+        else
+        {
+            renderer.DrawModel((GpuMesh)gpuModel, offset, appearance, clip);
+        }
 
-            if (_workspace.ShowBuildPlate)
-            {
-                renderer.DrawPlate(_workspace.Plate, plateCenter, _workspace.Plate.Fits(drawnBounds.Size));
-            }
+        if (_workspace.ShowBuildPlate)
+        {
+            renderer.DrawPlate(_workspace.Plate, plateCenter, _workspace.Plate.Fits(drawnBounds.Size));
+        }
 
-            if (_workspace.ShowBoundingBox)
-            {
-                renderer.DrawBox(drawnBounds);
-            }
+        if (_workspace.ShowBoundingBox)
+        {
+            renderer.DrawBox(drawnBounds);
+        }
 
-            if (_workspace.CutEnabled)
-            {
-                renderer.DrawCutPlane(CutPlaneTransform(model), CutPlaneSide(mesh.Bounds));
-            }
+        if (_workspace.CutEnabled)
+        {
+            DrawSharedCutPlane(renderer, model, mesh);
+        }
+    }
+
+    /// <summary>The plane where it cuts: with all models in one pane, the one they share.</summary>
+    private void DrawSharedCutPlane(SceneRenderer renderer, LoadedModel model, MeshData mesh)
+    {
+        if (_workspace.IsSinglePane && _workspace.Shown(_workspace.CutReference) is { IsLoaded: true, Mesh: { } reference } first)
+        {
+            (model, mesh) = (first, reference);
+        }
+
+        renderer.DrawCutPlane(CutPlaneTransform(model), CutPlaneSide(mesh.Bounds));
+    }
+
+    /// <summary>What one of two models has and the other does not, in the faint outline of the rest.</summary>
+    private void RenderDifferencesPane(SceneRenderer renderer, PaneRect pane, in OrbitCamera camera, Appearance appearance)
+    {
+        if (_workspace.Pair is not var (first, second) ||
+            _workspace.Shown(first) is not { IsLoaded: true, Gpu: GpuMesh } before ||
+            _workspace.Shown(second) is not { IsLoaded: true, Gpu: GpuMesh afterMesh } after)
+        {
+            // Nothing to compare: a print, or one is still loading.
+            RenderOverlayPane(renderer, pane, camera, appearance);
+            return;
+        }
+
+        var bounds = _workspace.Bounds(before).Union(_workspace.Bounds(after));
+        var plateCenter = _workspace.PlateCenter(after, bounds);
+        renderer.BeginPane(pane, camera, appearance, SceneBounds(bounds, plateCenter));
+        if (_workspace.ShowBuildPlate)
+        {
+            renderer.DrawPlate(_workspace.Plate, plateCenter, _workspace.Plate.Fits(bounds.Size));
+        }
+
+        Plane? Clip(LoadedModel model) => _workspace.CutEnabled ? _workspace.CutPlane(model) : null;
+        var (offsetBefore, offsetAfter) = (_workspace.Offset(before), _workspace.Offset(after));
+        var view = _workspace.Differences;
+        if (view?.Gpu is GpuDifferences differences)
+        {
+            renderer.DrawDifferences(differences, after: false, offsetBefore, offsetAfter, view.Tolerance,
+                _workspace.ShowAdded, _workspace.ShowRemoved, appearance, Clip(before));
+            renderer.DrawDifferences(differences, after: true, offsetAfter, offsetBefore, view.Tolerance,
+                _workspace.ShowAdded, _workspace.ShowRemoved, appearance, Clip(after));
+        }
+
+        // While they are being compared, the model stands in for its differences.
+        var opacity = view is null ? MathF.Max(_workspace.RestOpacity, 0.3f) : _workspace.RestOpacity;
+        if (opacity > 0)
+        {
+            renderer.DrawOverlay([new ModelDraw(afterMesh, offsetAfter, SceneRenderer.RestColor, opacity, Clip(after))], appearance, _workspace.ToolpathView,
+                most: opacity * 2.5f); // the inside of an assembly must not hide what is different in it
+        }
+
+        if (_workspace.SelectedChangeBounds is { } change)
+        {
+            var room = new Vector3(MathF.Max(change.Size.Length() * 0.02f, view!.Tolerance));
+            renderer.DrawBox(new BoundingBox(change.Min - room, change.Max + room));
+        }
+        else if (_workspace.ShowBoundingBox)
+        {
+            renderer.DrawBox(_workspace.Bounds(after));
+        }
+
+        if (_workspace.CutEnabled)
+        {
+            DrawSharedCutPlane(renderer, before, before.Mesh!);
         }
     }
 
@@ -164,9 +244,9 @@ internal sealed unsafe partial class MainWindow
             renderer.DrawBox(bounds);
         }
 
-        if (_workspace.CutEnabled && _workspace.Shown(_workspace.Active) is { IsLoaded: true, Mesh: { } active } activeModel)
+        if (_workspace.CutEnabled && _workspace.Shown(_workspace.CutReference) is { IsLoaded: true, Mesh: { } reference } cutModel)
         {
-            renderer.DrawCutPlane(CutPlaneTransform(activeModel), CutPlaneSide(active.Bounds));
+            renderer.DrawCutPlane(CutPlaneTransform(cutModel), CutPlaneSide(reference.Bounds));
         }
     }
 
@@ -224,7 +304,7 @@ internal sealed unsafe partial class MainWindow
             return;
         }
 
-        if (_workspace.Mode != CompareMode.Overlay && pane != _workspace.Active)
+        if (!_workspace.IsSinglePane && pane != _workspace.Active)
         {
             _workspace.Active = pane;
             UpdateTitle();
@@ -244,7 +324,7 @@ internal sealed unsafe partial class MainWindow
         switch (button)
         {
             case MouseButton.Left:
-                _drag = control ? DragKind.Zoom : shift ? DragKind.Pan : DragKind.Orbit;
+                _drag = IsOnDivider(x, y) ? DragKind.Divider : control ? DragKind.Zoom : shift ? DragKind.Pan : DragKind.Orbit;
                 break;
             case MouseButton.Middle:
                 _drag = DragKind.Pan;
@@ -307,10 +387,18 @@ internal sealed unsafe partial class MainWindow
                 var (ndcX, ndcY) = Ndc(pane, _downX, _downY);
                 camera.Zoom(MathF.Exp(dy * 0.006f), ndcX, ndcY, pane.Aspect);
                 break;
+            case DragKind.Divider:
+                _workspace.SwipePosition = Math.Clamp((x - pane.X) / (float)pane.Width, 0.01f, 0.99f);
+                break;
         }
 
         Invalidate();
     }
+
+    /// <summary>Whether a point is on the line between the two sides of the swipe view, or as good as.</summary>
+    private bool IsOnDivider(int x, int y) =>
+        _workspace.View == CompareMode.Swipe && _panes.Length > 0 && _panes[0].Contains(x, y) &&
+        MathF.Abs(x - (_panes[0].X + (_panes[0].Width * _workspace.SwipePosition))) <= 9 * Scale;
 
     private void OnMouseUp(MouseButton button, int x, int y)
     {
@@ -387,15 +475,21 @@ internal sealed unsafe partial class MainWindow
         var (origin, direction) = camera.Ray(ndcX, ndcY, rect.Aspect);
 
         float? nearest = null;
-        IEnumerable<(int Index, LoadedModel Model)> candidates = _workspace.Mode == CompareMode.Overlay
-            ? _workspace.LoadedModels()
-            : _workspace.Shown(pane) is { IsLoaded: true, Mesh: not null } shown ? [(pane, shown)] : [];
+        IEnumerable<int> visible = _workspace.View switch
+        {
+            CompareMode.Overlay => Enumerable.Range(0, _workspace.Count),
+            CompareMode.Differences when _workspace.Pair is var (before, after) => [before, after],
+            CompareMode.Swipe when _workspace.Pair is var (left, right) => [x < rect.X + (rect.Width * _workspace.SwipePosition) ? left : right],
+            CompareMode.Blink => [_workspace.Active],
+            _ => [pane],
+        };
+        var candidates = visible.Select(i => (Index: i, Model: _workspace.Shown(i))).Where(entry => entry.Model is { IsLoaded: true, Mesh: not null }).Select(entry => (entry.Index, Model: entry.Model!));
         foreach (var (index, model) in candidates)
         {
             // The ray in the model's own coordinates; what a cut removed is not hit.
             var local = origin - _workspace.Offset(model);
-            var cut = _workspace.Mode == CompareMode.Overlay ? null : _workspace.CutResult(index);
-            Plane? keep = _workspace.CutEnabled && _workspace.Mode != CompareMode.Overlay ? _workspace.CutPlane(model) : null;
+            var cut = _workspace.View is CompareMode.Overlay or CompareMode.Differences ? null : _workspace.CutResult(index);
+            Plane? keep = _workspace.CutEnabled ? _workspace.CutPlane(model) : null;
             var hit = cut is not null ? MeshPicking.Raycast(cut.Mesh, local, direction)
                 : model.Mesh!.Toolpath is { } toolpath ? MeshPicking.Raycast(toolpath, _workspace.ToolpathView, local, direction, keep)
                 : MeshPicking.Raycast(model.Mesh!, local, direction, keep);
@@ -456,17 +550,26 @@ internal sealed unsafe partial class MainWindow
             }
 
             ref var camera = ref _workspace.Camera(p);
-            if (_workspace.Mode == CompareMode.Overlay)
+            switch (_workspace.View)
             {
-                DrawOverlayLegend(draw, rect);
-            }
-            else
-            {
-                DrawPaneLabel(draw, rect, p);
-                if (_workspace.ShowBoundingBox && _workspace.Shown(p) is { IsLoaded: true } model && camera.IsSet)
-                {
-                    DrawDimensions(draw, rect, camera, DrawnBounds(model, _workspace.CutResult(p)));
-                }
+                case CompareMode.Overlay:
+                    DrawOverlayLegend(draw, rect);
+                    break;
+                case CompareMode.Differences:
+                    DrawDifferencesLegend(draw, rect);
+                    break;
+                case CompareMode.Swipe when _workspace.Pair is var (before, after):
+                    DrawSwipe(draw, rect, before, after);
+                    break;
+                default:
+                    var shownHere = _workspace.View == CompareMode.Blink ? _workspace.Active : p;
+                    DrawPaneLabel(draw, rect, shownHere);
+                    if (_workspace.ShowBoundingBox && _workspace.Shown(shownHere) is { IsLoaded: true } model && camera.IsSet)
+                    {
+                        DrawDimensions(draw, rect, camera, DrawnBounds(model, _workspace.CutResult(shownHere)));
+                    }
+
+                    break;
             }
 
             if (camera.IsSet)
@@ -538,9 +641,9 @@ internal sealed unsafe partial class MainWindow
                 lines.Add((cutText, ColorTextDim));
             }
 
-            if (_workspace.DeviationText(pane) is { Length: > 0 } deviationText)
+            if (_workspace.View == CompareMode.Blink)
             {
-                lines.Add((deviationText, ColorText));
+                lines.Add(($"{pane + 1} of {_workspace.Count}  ·  Space: next", ColorActiveText));
             }
         }
 
@@ -586,6 +689,63 @@ internal sealed unsafe partial class MainWindow
         return top < 0
             ? "No layer this low"
             : $"{(view.OnlyTop ? "Only layer" : "Up to layer")} {top + 1:N0} · {toolpath.LayerHeights[top]:0.00} mm";
+    }
+
+    /// <summary>Both sides' labels, each in its half, and the line between them with its handle.</summary>
+    private void DrawSwipe(ImDrawListPtr draw, PaneRect rect, int before, int after)
+    {
+        var line = rect.X + (int)MathF.Round(rect.Width * _workspace.SwipePosition);
+        foreach (var (index, half) in new[] { (before, rect with { Width = line - rect.X }), (after, rect with { X = line, Width = rect.Right - line }) })
+        {
+            draw.PushClipRect(new Vector2(half.X, half.Y), new Vector2(half.Right, half.Bottom), true);
+            DrawPaneLabel(draw, half, index);
+            draw.PopClipRect();
+        }
+
+        var active = _drag == DragKind.Divider || (_drag == DragKind.None && IsOnDivider(_mouseX, _mouseY) && !ImGui.GetIO().WantCaptureMouse);
+        var color = active ? ColorActive : ColorText;
+        draw.AddLine(new Vector2(line, rect.Y), new Vector2(line, rect.Bottom), color, 2 * Scale);
+        var middle = new Vector2(line, rect.Y + (rect.Height / 2f));
+        draw.AddCircleFilled(middle, 13 * Scale, ColorPlateSolid);
+        draw.AddCircle(middle, 13 * Scale, color, 0, 2 * Scale);
+        foreach (var side in (ReadOnlySpan<float>)[-1, 1])
+        {
+            var tip = middle + new Vector2(side * 9 * Scale, 0);
+            draw.AddTriangleFilled(tip, tip + new Vector2(-side * 5 * Scale, -5 * Scale), tip + new Vector2(-side * 5 * Scale, 5 * Scale), color);
+        }
+
+        if (active)
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeEw);
+        }
+    }
+
+    /// <summary>Which two are compared, what the colours mean, and what came out.</summary>
+    private void DrawDifferencesLegend(ImDrawListPtr draw, PaneRect rect)
+    {
+        if (_workspace.Pair is not var (first, second) || _workspace.Requested(first) is not { } before || _workspace.Requested(second) is not { } after)
+        {
+            return;
+        }
+
+        var lines = new List<(string, uint)>
+        {
+            ($"■ Removed from {before.Name}", ImGui.GetColorU32(new Vector4(SceneRenderer.RemovedColor, 1))),
+            ($"■ Added in {after.Name}", ImGui.GetColorU32(new Vector4(SceneRenderer.AddedColor, 1))),
+        };
+        foreach (var model in new[] { before, after }.Where(model => model.State == ModelState.Failed))
+        {
+            lines.Add(($"Could not open {model.Name}: {model.Error}", ColorError));
+        }
+
+        if (_workspace.DifferencesText() is { Length: > 0 } text)
+        {
+            lines.Add((text, ColorText));
+        }
+
+        var below = Plate(draw, new Vector2(rect.X, rect.Y) + new Vector2(8 * Scale), lines);
+        DrawProgress(draw, new Vector2(rect.X + (8 * Scale), below + (6 * Scale)), 220 * Scale,
+            [.. new[] { before, after }.Where(model => model.State == ModelState.Loading)]);
     }
 
     private void DrawOverlayLegend(ImDrawListPtr draw, PaneRect rect)
@@ -713,9 +873,8 @@ internal sealed unsafe partial class MainWindow
     /// </summary>
     private void DrawCutGizmo()
     {
-        // In the overlay the one pane carries the active model's handle.
-        var pane = _workspace.Mode == CompareMode.Overlay ? 0 : _workspace.Active;
-        if (!_workspace.CutEnabled || pane < 0 || pane >= _panes.Length || _workspace.Shown(_workspace.Active) is not { IsLoaded: true, Mesh: { } mesh } model)
+        var pane = _workspace.IsSinglePane ? 0 : _workspace.Active;
+        if (!_workspace.CutEnabled || pane < 0 || pane >= _panes.Length || _workspace.Shown(_workspace.IsSinglePane ? _workspace.CutReference : _workspace.Active) is not { IsLoaded: true, Mesh: { } mesh } model)
         {
             if (_gizmoWasUsing)
             {

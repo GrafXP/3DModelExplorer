@@ -26,8 +26,9 @@ public sealed class Settings
     public int ThumbnailSize = 144;
     public int Sort;
 
-    public bool SyncCameras = true, AlignCenters, KeepView;
-    public string CompareMode = "Separate";
+    public bool SyncCameras = true, KeepView, ShowNumbers;
+    public string CompareMode = "Separate", Align = "AsInFiles";
+    public float RestOpacity = 0.12f;
     public float Tolerance = 0.1f;
 
     public bool ShowBoundingBox, ShowBuildPlate;
@@ -99,7 +100,9 @@ public sealed class Settings
                 writer.WriteNumber(nameof(ThumbnailSize), ThumbnailSize);
                 writer.WriteNumber(nameof(Sort), Sort);
                 writer.WriteBoolean(nameof(SyncCameras), SyncCameras);
-                writer.WriteBoolean(nameof(AlignCenters), AlignCenters);
+                writer.WriteString(nameof(Align), Align);
+                writer.WriteNumber(nameof(RestOpacity), RestOpacity);
+                writer.WriteBoolean(nameof(ShowNumbers), ShowNumbers);
                 writer.WriteBoolean(nameof(KeepView), KeepView);
                 writer.WriteString(nameof(CompareMode), CompareMode);
                 writer.WriteNumber(nameof(Tolerance), Tolerance);
@@ -146,7 +149,10 @@ public sealed class Settings
             case nameof(ThumbnailSize): ThumbnailSize = Int(ref reader, ThumbnailSize); break;
             case nameof(Sort): Sort = Int(ref reader, Sort); break;
             case nameof(SyncCameras): SyncCameras = Bool(ref reader, SyncCameras); break;
-            case nameof(AlignCenters): AlignCenters = Bool(ref reader, AlignCenters); break;
+            case "AlignCenters": Align = Bool(ref reader, false) ? "Centers" : Align; break; // up to 1.0
+            case nameof(Align): Align = String(ref reader, Align); break;
+            case nameof(RestOpacity): RestOpacity = Float(ref reader, RestOpacity); break;
+            case nameof(ShowNumbers): ShowNumbers = Bool(ref reader, ShowNumbers); break;
             case nameof(KeepView): KeepView = Bool(ref reader, KeepView); break;
             case nameof(CompareMode): CompareMode = String(ref reader, CompareMode); break;
             case nameof(Tolerance): Tolerance = Float(ref reader, Tolerance); break;

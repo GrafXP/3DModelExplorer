@@ -5,13 +5,8 @@
 // The cut preview needs no extra geometry: the rasterizer clips at the plane, and
 // the back faces that become visible through the opening are shaded as if they
 // were the cap, so the model looks solid until the real capped mesh replaces it.
-//
-// The deviation view colours each triangle from a buffer of distances indexed by
-// SV_PrimitiveID, so a new tolerance recolours a mesh without touching it.
 
 #include "common.hlsli"
-
-Buffer<float> distances : register(t0);
 
 struct VsIn
 {
@@ -63,23 +58,15 @@ float3 Shade(float3 base, float3 n, float3 p, float specular)
     return c;
 }
 
-// Green within tolerance, then yellow through red to the top of the scale.
-// The same function as HeatmapScale.Color, which draws the legend.
-float3 HeatColor(float d)
+// The normal of the triangle itself. From derivatives, which need every pixel of the quad:
+// to be called before anything that depends on the pixel.
+float3 Facet(float3 position)
 {
-    const float3 within = float3(0x36, 0xc9, 0x8f) / 255.0;
-    const float3 middle = float3(0xf5, 0xcd, 0x4c) / 255.0;
-    const float3 worst = float3(0xf0, 0x51, 0x4f) / 255.0;
-    if (d <= material.z)
-        return within;
-    float t = saturate((d - material.z) / max(material.w - material.z, 1e-12));
-    return t < 0.5 ? lerp(within, middle, t * 2) : lerp(middle, worst, t * 2 - 1);
+    return normalize(cross(ddx(position), ddy(position)));
 }
 
-float3 Surface(PsIn i, bool front, float3 base, float specular)
+float3 Surface(PsIn i, bool front, float3 base, float specular, float3 facet)
 {
-    // Derivatives before any branch: they need every pixel of the quad.
-    float3 facet = normalize(cross(ddx(i.world), ddy(i.world)));
     float3 n = normalize(i.normal);
     if (!front && (flags & FLAG_CLIP))
     {
@@ -98,23 +85,16 @@ float3 Surface(PsIn i, bool front, float3 base, float specular)
     return Shade(base, n, i.world, specular);
 }
 
-float3 Lit(PsIn i, bool front, uint primitive)
+float3 Lit(PsIn i, bool front)
 {
-    float3 base = color.rgb;
-    float specular = material.x;
-    if (flags & FLAG_HEATMAP)
-    {
-        base = HeatColor(distances[primitiveBase + primitive]);
-        specular = 0;
-    }
-    return Surface(i, front, base, specular);
+    return Surface(i, front, color.rgb, material.x, Facet(i.world));
 }
 
-float4 ps_main(PsIn i, uint primitive : SV_PrimitiveID, bool front : SV_IsFrontFace) : SV_Target
+float4 ps_main(PsIn i, bool front : SV_IsFrontFace) : SV_Target
 {
     if (flags & FLAG_UNLIT)
         return float4(edgeColor.rgb, 1);
-    return float4(Lit(i, front, primitive), 1);
+    return float4(Lit(i, front), 1);
 }
 
 // Weighted, blended order-independent transparency (McGuire and Bavoil, 2013):
@@ -127,9 +107,9 @@ struct OverlayOut
     float revealage : SV_Target1;
 };
 
-OverlayOut ps_overlay(PsIn i, uint primitive : SV_PrimitiveID, bool front : SV_IsFrontFace)
+OverlayOut ps_overlay(PsIn i, bool front : SV_IsFrontFace)
 {
-    float3 c = Lit(i, front, primitive);
+    float3 c = Lit(i, front);
     float a = color.a;
     float z = length(cameraPosition.xyz - i.world) / max(view.x, 1e-6);
     float weight = a * clamp(0.03 / (1e-5 + pow(z * 0.5, 4)), 1e-2, 3e3);

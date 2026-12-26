@@ -114,5 +114,5 @@ float4 ps_toolpath(BeadIn i, bool front : SV_IsFrontFace) : SV_Target
     surface.position = i.position;
     surface.world = i.world;
     surface.normal = i.normal;
-    return float4(Surface(surface, front, i.tint, material.x), 1);
+    return float4(Surface(surface, front, i.tint, material.x, Facet(i.world)), 1);
 }

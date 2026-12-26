@@ -144,6 +144,9 @@ public sealed class ModelLibrary : IDisposable
         }
     }
 
+    /// <summary>The version before a file, by its name; it need not be in the library itself. See <see cref="ModelVersions"/>.</summary>
+    public ModelFile? PreviousVersion(string path) => ModelVersions.Previous(path, _searchIndex?.AllModels ?? []);
+
     /// <summary>How many files of a type the library holds, whatever else is filtered.</summary>
     public int CountOf(ModelFormat format) => _formatCounts.GetValueOrDefault(format);
 

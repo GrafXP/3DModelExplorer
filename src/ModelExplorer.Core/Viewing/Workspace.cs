@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Numerics;
 using ModelExplorer.Core.Models;
 using ModelExplorer.Geometry;
+using ModelExplorer.Geometry.Compare;
 
 namespace ModelExplorer.Core.Viewing;
 
@@ -14,15 +15,31 @@ public enum CompareMode
     /// <summary>All models in one pane, each in its own colour, see-through.</summary>
     Overlay,
 
-    /// <summary>A pane per model, coloured by its distance from the active model's surface.</summary>
-    Deviation,
+    /// <summary>Two models in one pane, showing only what one has and the other does not.</summary>
+    Differences,
+
+    /// <summary>Two models in one pane, one to each side of a line that can be moved.</summary>
+    Swipe,
+
+    /// <summary>One pane showing one model after the other in the same place.</summary>
+    Blink,
+}
+
+/// <summary>Where models are drawn that are compared.</summary>
+public enum ModelAlign
+{
+    /// <summary>Where their files put them.</summary>
+    AsInFiles,
+
+    /// <summary>With the centres of their bounding boxes on top of each other.</summary>
+    Centers,
+
+    /// <summary>Moved to where most of their surface lies on the first one's.</summary>
+    BestMatch,
 }
 
 /// <summary>A cut result ready to draw in place of the model.</summary>
 public sealed record CutView(MeshData Mesh, IDisposable? Gpu);
-
-/// <summary>A model's surface deviation, ready to colour it with.</summary>
-public sealed record DeviationView(MeshDistanceResult Distances, IDisposable? Gpu);
 
 /// <summary>
 /// What the viewer shows: which models, in which panes, seen how.
@@ -61,7 +78,7 @@ public sealed class Workspace : IDisposable
 
     private readonly ModelCache _cache;
     private readonly Func<MeshData, CancellationToken, IDisposable?>? _prepareMesh;
-    private readonly Func<float[], IDisposable?>? _prepareDistances;
+    private readonly ModelComparison _comparison;
     private readonly List<string> _paths = [];
     private LoadedModel[] _requested = [];
     private LoadedModel?[] _shown = [];
@@ -78,12 +95,12 @@ public sealed class Workspace : IDisposable
     /// <summary>The shared camera as it was last framed for these models. Still the same means the user has not moved it.</summary>
     private OrbitCamera _framed;
     private bool _syncCameras = true;
-    private bool _alignCenters;
+    private ModelAlign _align;
     private int _active;
     private CompareMode _mode;
 
-    private readonly Dictionary<(MeshData Model, MeshData Reference, bool Align), DeviationJob> _deviations = [];
-    private CancellationTokenSource _deviationCancellation = new();
+    private int _before;
+    private int _after = 1;
     private float _tolerance = 0.1f;
 
     private readonly Dictionary<MeshData, CutJob> _cuts = new(ReferenceEqualityComparer.Instance);
@@ -96,11 +113,25 @@ public sealed class Workspace : IDisposable
     public Workspace(
         ModelCache cache,
         Func<MeshData, CancellationToken, IDisposable?>? prepareMesh = null,
-        Func<float[], IDisposable?>? prepareDistances = null)
+        Func<ComparedSurface, ComparedSurface, ModelDifferences, IDisposable?>? prepareDifferences = null)
     {
         _cache = cache;
         _prepareMesh = prepareMesh;
-        _prepareDistances = prepareDistances;
+        _comparison = new ModelComparison(prepareDifferences);
+        _comparison.Changed += moved =>
+        {
+            if (moved)
+            {
+                _late = uint.MaxValue; // it may have moved out of sight
+                PlaceCuts();
+            }
+            else
+            {
+                SelectedChange = -1; // the list is a new one
+            }
+
+            Version++;
+        };
         _cache.Completed += OnModelCompleted;
         Array.Fill(Opacity, 0.55f);
     }
@@ -110,28 +141,23 @@ public sealed class Workspace : IDisposable
 
     public int Count => _paths.Count;
 
+    /// <summary>How the models are shown now: as chosen, but a single model needs no comparison.</summary>
+    public CompareMode View => Count < 2 && _mode != CompareMode.Overlay ? CompareMode.Separate : _mode;
+
+    /// <summary>Whether all models share one pane, and with it one camera.</summary>
+    public bool IsSinglePane => View != CompareMode.Separate;
+
     /// <summary>How many panes the current mode draws.</summary>
-    public int PaneCount => _mode == CompareMode.Overlay ? Math.Min(1, Count) : Count;
+    public int PaneCount => IsSinglePane ? Math.Min(1, Count) : Count;
 
     /// <summary>
     /// The model the user is working with: the one the status bar describes, that a
-    /// keyboard shortcut acts on, and the reference the deviation view measures against.
+    /// keyboard shortcut acts on, and that <see cref="CompareMode.Blink"/> shows.
     /// </summary>
     public int Active
     {
         get => _active;
-        set
-        {
-            value = Count == 0 ? 0 : Math.Clamp(value, 0, Count - 1);
-            if (_active != value)
-            {
-                _active = value;
-                if (_mode == CompareMode.Deviation)
-                {
-                    StartDeviations();
-                }
-            }
-        }
+        set => _active = Count == 0 ? 0 : Math.Clamp(value, 0, Count - 1);
     }
 
     public CompareMode Mode
@@ -144,20 +170,15 @@ public sealed class Workspace : IDisposable
                 return;
             }
 
-            if (_mode == CompareMode.Overlay || value == CompareMode.Overlay)
-            {
-                // One pane becomes several or the other way round; their shapes change.
-                _fitPending = true;
-            }
-
+            // Between the views with one pane the camera stays: switching between them is
+            // looking at the same thing in another way.
+            var single = IsSinglePane;
             _mode = value;
-            if (value == CompareMode.Deviation)
+            _fitPending |= single != IsSinglePane;
+            PlaceCuts();
+            if (value != CompareMode.Differences)
             {
-                StartDeviations();
-            }
-            else
-            {
-                CancelDeviations();
+                _comparison.Cancel();
             }
         }
     }
@@ -188,25 +209,17 @@ public sealed class Workspace : IDisposable
         }
     }
 
-    /// <summary>
-    /// Whether models are drawn with their bounding-box centres on top of each other,
-    /// instead of where their files put them. Scale and orientation are kept.
-    /// </summary>
-    public bool AlignCenters
+    /// <summary>Whether and how models are laid on top of each other. They are moved only, never turned or scaled.</summary>
+    public ModelAlign Align
     {
-        get => _alignCenters;
+        get => _align;
         set
         {
-            if (_alignCenters == value)
+            if (_align != value)
             {
-                return;
-            }
-
-            _alignCenters = value;
-            _fitPending = true;
-            if (_mode == CompareMode.Deviation)
-            {
-                StartDeviations();
+                _align = value;
+                _fitPending = true;
+                PlaceCuts();
             }
         }
     }
@@ -253,6 +266,7 @@ public sealed class Workspace : IDisposable
         var next = distinct.Take(MaxModels).ToList();
         var previousShown = _shown;
         var previousActive = Active < _paths.Count ? _paths[Active] : null;
+        var previousPair = (Path(_before), Path(_after));
 
         if (!next.Intersect(_paths, StringComparer.OrdinalIgnoreCase).Any())
         {
@@ -292,13 +306,10 @@ public sealed class Workspace : IDisposable
         _newModels = true;
         _late = 0;
         _framed = default;
+        SelectedChange = -1;
+        KeepPair(previousPair);
         ClearPivots();
         PruneJobs();
-        if (_mode == CompareMode.Deviation)
-        {
-            StartDeviations();
-        }
-
         ScheduleCuts(TimeSpan.Zero);
         Version++;
     }
@@ -327,12 +338,40 @@ public sealed class Workspace : IDisposable
         }
     }
 
-    /// <summary>
-    /// Where a model is moved to when drawn: by minus its centre when centres are
-    /// aligned, otherwise not at all.
-    /// </summary>
-    public Vector3 Offset(LoadedModel model) =>
-        _alignCenters && model.Mesh is { } mesh ? -mesh.Bounds.Center : Vector3.Zero;
+    /// <summary>The models the current view draws, which for a comparison of two are only those.</summary>
+    private IEnumerable<(int Index, LoadedModel Model)> ViewedModels() =>
+        View is CompareMode.Differences or CompareMode.Swipe && Pair is var (before, after)
+            ? LoadedModels().Where(entry => entry.Index == before || entry.Index == after)
+            : LoadedModels();
+
+    /// <summary>Where a model is moved to when drawn, as <see cref="Align"/> says.</summary>
+    public Vector3 Offset(LoadedModel model)
+    {
+        if (_align == ModelAlign.AsInFiles || model.Mesh is not { } mesh)
+        {
+            return Vector3.Zero;
+        }
+
+        if (_align == ModelAlign.Centers)
+        {
+            return -mesh.Bounds.Center;
+        }
+
+        // The first of the pair stays where it is, and the others come to it.
+        if (Shown(Math.Min(_before, Count - 1))?.Mesh is not { } reference || ReferenceEquals(reference, mesh))
+        {
+            return Vector3.Zero;
+        }
+
+        if (reference.TriangleCount > 0 && mesh.TriangleCount > 0)
+        {
+            return _comparison.BestShift(reference, mesh) ?? Vector3.Zero;
+        }
+
+        // A print has no surface to match, but it stands on the bed: middle on middle, foot on foot.
+        var shift = reference.Bounds.Center - mesh.Bounds.Center;
+        return shift with { Z = reference.Bounds.Min.Z - mesh.Bounds.Min.Z };
+    }
 
     public static Vector3 OverlayColor(int index) => OverlayPalette[index % OverlayPalette.Length];
 
@@ -363,11 +402,6 @@ public sealed class Workspace : IDisposable
             ClearPivots();
         }
 
-        if (_mode == CompareMode.Deviation)
-        {
-            StartDeviations();
-        }
-
         ScheduleCuts(TimeSpan.Zero);
         Version++;
     }
@@ -377,7 +411,7 @@ public sealed class Workspace : IDisposable
     /// <summary>The camera of a pane: the shared one while linked, its own otherwise.</summary>
     public ref OrbitCamera Camera(int pane)
     {
-        if (_syncCameras || _mode == CompareMode.Overlay || pane < 0 || pane >= MaxModels)
+        if (_syncCameras || IsSinglePane || pane < 0 || pane >= MaxModels)
         {
             return ref SharedCamera;
         }
@@ -419,7 +453,7 @@ public sealed class Workspace : IDisposable
         {
             var late = _late;
             _late = 0;
-            var linked = _syncCameras || _mode == CompareMode.Overlay;
+            var linked = _syncCameras || IsSinglePane;
             Frame(late, linked ? !SharedCamera.SameView(_framed) : KeepView, SharedCamera.Forward);
         }
     }
@@ -432,7 +466,7 @@ public sealed class Workspace : IDisposable
     /// </summary>
     private void Frame(uint panes, bool keep, Vector3 direction)
     {
-        if (_syncCameras || _mode == CompareMode.Overlay)
+        if (_syncCameras || IsSinglePane)
         {
             if (!SharedCamera.IsSet)
             {
@@ -497,7 +531,7 @@ public sealed class Workspace : IDisposable
             return;
         }
 
-        if (_syncCameras || _mode == CompareMode.Overlay)
+        if (_syncCameras || IsSinglePane)
         {
             FitShared(OrbitCamera.DefaultDirection);
             return;
@@ -516,7 +550,7 @@ public sealed class Workspace : IDisposable
             return;
         }
 
-        if (_syncCameras || _mode == CompareMode.Overlay)
+        if (_syncCameras || IsSinglePane)
         {
             FitAll();
             return;
@@ -531,20 +565,14 @@ public sealed class Workspace : IDisposable
     /// <summary>A model's bounds where it is drawn.</summary>
     public BoundingBox Bounds(LoadedModel model)
     {
-        if (model.Mesh is not { } mesh || mesh.Bounds.IsEmpty)
-        {
-            return BoundingBox.Empty;
-        }
-
-        var offset = Offset(model);
-        return new BoundingBox(mesh.Bounds.Min + offset, mesh.Bounds.Max + offset);
+        return model.Mesh is not { } mesh || mesh.Bounds.IsEmpty ? BoundingBox.Empty : Moved(mesh.Bounds, Offset(model));
     }
 
     /// <summary>All drawn models together, where they are drawn.</summary>
     public BoundingBox SceneBounds()
     {
         var bounds = BoundingBox.Empty;
-        foreach (var (_, model) in LoadedModels())
+        foreach (var (_, model) in ViewedModels())
         {
             bounds = bounds.Union(Bounds(model));
         }
@@ -574,7 +602,7 @@ public sealed class Workspace : IDisposable
     public Vector3 PlateCenter(LoadedModel model, BoundingBox bounds)
     {
         var under = new Vector3(bounds.Center.X, bounds.Center.Y, bounds.Min.Z);
-        if (_alignCenters || model.Mesh?.Toolpath is null)
+        if (_align != ModelAlign.AsInFiles || model.Mesh?.Toolpath is null)
         {
             return under;
         }
@@ -592,187 +620,173 @@ public sealed class Workspace : IDisposable
         return under;
     }
 
-    // ------------------------------------------------------------------ deviation
-
-    /// <summary>Distances within this many millimetres count as matching (green).</summary>
-    public float Tolerance
-    {
-        get => _tolerance;
-        set => _tolerance = float.IsFinite(value) ? Math.Clamp(value, 0, 1e6f) : _tolerance;
-    }
-
-    public bool IsComputingDeviation => _deviations.Values.Any(job => job.Running);
-
-    /// <summary>The top of the colour scale: the largest deviation shown, at least the tolerance.</summary>
-    public float DeviationMaximum
-    {
-        get
-        {
-            var maximum = _tolerance;
-            for (var i = 0; i < Count; i++)
-            {
-                if (Deviation(i) is { } view)
-                {
-                    maximum = MathF.Max(maximum, view.Distances.MaxDistance);
-                }
-            }
-
-            return maximum;
-        }
-    }
+    // ------------------------------------------------------------------ comparing two
 
     /// <summary>
-    /// The deviation colouring of a pane, or null if it has none (yet). Each model
-    /// is measured against the active one. With two models the active one is
-    /// coloured by its distance from the other, so both directions are on screen;
-    /// with more it stays neutral as the reference.
+    /// The two models the views for two compare, as indices of panes: the version before
+    /// and the one after. Null with less than two models.
     /// </summary>
-    public DeviationView? Deviation(int index)
+    public (int Before, int After)? Pair => Count < 2 ? null : (_before, _after);
+
+    /// <summary>Chooses the two to compare. Choosing one that is already the other swaps them.</summary>
+    public void SetPair(int before, int after)
     {
-        if (_mode != CompareMode.Deviation || DeviationPair(index) is not var (model, reference))
-        {
-            return null;
-        }
-
-        return _deviations.TryGetValue((model, reference, _alignCenters), out var job) && job.View is { } view ? view : null;
-    }
-
-    /// <summary>What a pane's deviation looks like in words, for its label.</summary>
-    public string DeviationText(int index)
-    {
-        if (_mode != CompareMode.Deviation)
-        {
-            return string.Empty;
-        }
-
-        if (Shown(index)?.Mesh?.Toolpath is not null)
-        {
-            return "Not measured: G-code has no surface";
-        }
-
-        if (Shown(Active)?.Mesh?.Toolpath is not null)
-        {
-            return "Not measured: the reference is G-code, which has no surface";
-        }
-
-        if (DeviationPair(index) is not var (model, reference))
-        {
-            return index == Active ? "Reference" : string.Empty;
-        }
-
-        if (!_deviations.TryGetValue((model, reference, _alignCenters), out var job))
-        {
-            return string.Empty;
-        }
-
-        if (job.Error is { } error)
-        {
-            return $"Comparison failed: {error}";
-        }
-
-        if (job.View is not { } view)
-        {
-            return "Measuring surface distances…";
-        }
-
-        var prefix = index == Active ? "Reference · " : string.Empty;
-        return $"{prefix}max {view.Distances.MaxDistance:G4} mm · mean {view.Distances.MeanDistance:G4} mm · " +
-            $"{view.Distances.FractionWithin(_tolerance):P1} within tolerance";
-    }
-
-    public void CancelDeviations()
-    {
-        _deviationCancellation.Cancel();
-        _deviationCancellation.Dispose();
-        _deviationCancellation = new CancellationTokenSource();
-        foreach (var (key, job) in _deviations.ToList())
-        {
-            if (job.Running)
-            {
-                _deviations.Remove(key);
-            }
-        }
-    }
-
-    private (MeshData Model, MeshData Reference)? DeviationPair(int index)
-    {
-        if (Count < 2 || Shown(Active) is not { IsLoaded: true, Mesh: { TriangleCount: > 0 } reference } ||
-            Shown(index) is not { IsLoaded: true, Mesh: { TriangleCount: > 0 } model })
-        {
-            return null;
-        }
-
-        if (index != Active)
-        {
-            return (model, reference);
-        }
-
-        // The reference itself: coloured only when there is exactly one other model.
-        return Count == 2 && Shown(1 - Active) is { IsLoaded: true, Mesh: { TriangleCount: > 0 } other } ? (reference, other) : null;
-    }
-
-    private void StartDeviations()
-    {
-        if (_mode != CompareMode.Deviation)
+        if (Count < 2)
         {
             return;
         }
 
-        for (var i = 0; i < Count; i++)
+        before = Math.Clamp(before, 0, Count - 1);
+        after = Math.Clamp(after, 0, Count - 1);
+        if (before == after)
         {
-            if (i == Active || DeviationPair(i) is not var (model, reference))
-            {
-                continue;
-            }
-
-            var key = (model, reference, _alignCenters);
-            if (!_deviations.ContainsKey(key))
-            {
-                var job = new DeviationJob();
-                job.Running = job.Reverse.Running = true;
-                _deviations[key] = job;
-                _deviations[(reference, model, _alignCenters)] = job.Reverse;
-                _ = RunDeviationAsync(key, job, _deviationCancellation.Token);
-            }
+            (before, after) = before == _before ? (_after, _before) : before == _after ? (_after, _before) : (before, before == 0 ? 1 : 0);
         }
+
+        (_before, _after) = (before, after);
+        SelectedChange = -1;
+        _late = uint.MaxValue;
+        PlaceCuts();
+        Version++;
     }
 
-    private async Task RunDeviationAsync((MeshData Model, MeshData Reference, bool Align) key, DeviationJob job, CancellationToken token)
+    public void SwapPair() => SetPair(_after, _before);
+
+    private string? Path(int index) => index >= 0 && index < _paths.Count ? _paths[index] : null;
+
+    /// <summary>The same two as before if they are still shown, otherwise the first two.</summary>
+    private void KeepPair((string? Before, string? After) previous)
     {
-        var prepare = _prepareDistances;
-        try
-        {
-            var (result, forward, backward) = await Task.Run(() =>
-            {
-                // Measured from the reference's frame: aligning moves the model's
-                // centre onto the reference's, as drawing does.
-                var comparison = MeshComparison.Compare(key.Model, key.Reference, key.Align, token);
-                return (comparison, prepare?.Invoke(comparison.AToB.TriangleDistances), prepare?.Invoke(comparison.BToA.TriangleDistances));
-            }, token);
+        int Find(string? path) => path is null ? -1 : _paths.FindIndex(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
+        var (before, after) = (Find(previous.Before), Find(previous.After));
+        (_before, _after) = before >= 0 && after >= 0 ? (before, after) : (0, 1);
+    }
 
-            if (!_deviations.TryGetValue(key, out var current) || !ReferenceEquals(current, job))
+    /// <summary>Distances up to this many millimetres are no difference.</summary>
+    public float Tolerance
+    {
+        get => _tolerance;
+        set => _tolerance = float.IsFinite(value) ? Math.Clamp(value, 0.001f, 1000) : _tolerance;
+    }
+
+    /// <summary>Whether the differences view draws what was added.</summary>
+    public bool ShowAdded { get; set; } = true;
+
+    /// <summary>Whether the differences view draws what was removed.</summary>
+    public bool ShowRemoved { get; set; } = true;
+
+    /// <summary>How solid the unchanged rest is drawn in the differences view; 0 leaves only the differences.</summary>
+    public float RestOpacity { get; set; } = 0.12f;
+
+    /// <summary>Where the line of the swipe view is, from 0 at the left to 1.</summary>
+    public float SwipePosition { get; set; } = 0.5f;
+
+    /// <summary>The differences of the pair, or null while there are none to show.</summary>
+    public DifferenceView? Differences
+    {
+        get
+        {
+            if (View != CompareMode.Differences || ComparedMeshes() is not var (before, after))
             {
-                forward?.Dispose();
-                backward?.Dispose();
-                return;
+                return null;
             }
 
-            job.View = new DeviationView(result.AToB, forward);
-            job.Reverse.View = new DeviationView(result.BToA, backward);
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception ex) when (ex is ArgumentException or OutOfMemoryException or InvalidOperationException)
-        {
-            job.Error = job.Reverse.Error = ex.Message;
-        }
-        finally
-        {
-            job.Running = job.Reverse.Running = false;
-            Version++;
+            var shift = Offset(after.Model) - Offset(before.Model);
+            if (_align == ModelAlign.BestMatch && _comparison.BestShift(before.Mesh, after.Mesh) is null)
+            {
+                return null; // not worth comparing where it will not stay
+            }
+
+            return _comparison.Differences(before.Mesh, after.Mesh, shift, _tolerance);
         }
     }
+
+    /// <summary>What there is to say about the differences: how many, or why there are none.</summary>
+    public string DifferencesText()
+    {
+        if (Pair is not var (first, second))
+        {
+            return string.Empty;
+        }
+
+        if (Shown(first)?.Mesh?.Toolpath is not null || Shown(second)?.Mesh?.Toolpath is not null)
+        {
+            return "G-code has no surface to compare. Swipe and Blink work for prints.";
+        }
+
+        if (ComparedMeshes() is null)
+        {
+            return string.Empty;
+        }
+
+        if (Differences is not { } view)
+        {
+            return "Comparing…";
+        }
+
+        if (_comparison.Error is { } error)
+        {
+            return $"Could not compare: {error}";
+        }
+
+        var changes = view.Result.Changes.Count;
+        var count = changes switch
+        {
+            0 => $"No differences above {view.Tolerance:0.###} mm",
+            1 => "1 difference",
+            _ => $"{changes:N0} differences",
+        };
+        return view.Result.UnchangedShare < 0.2 && _align != ModelAlign.BestMatch
+            ? $"{count}. Hardly any surface coincides: try Align, Best match."
+            : $"{count} · {view.Result.UnchangedShare:P1} of the surface unchanged";
+    }
+
+    /// <summary>The change being looked at, as an index into the list; -1 for none.</summary>
+    public int SelectedChange { get; private set; } = -1;
+
+    /// <summary>The place of the change being looked at, where it is drawn.</summary>
+    public BoundingBox? SelectedChangeBounds =>
+        Differences is { } view && SelectedChange >= 0 && SelectedChange < view.Result.Changes.Count && ComparedMeshes() is var (before, _)
+            ? Moved(view.Result.Changes[SelectedChange].Bounds, Offset(before.Model))
+            : null;
+
+    /// <summary>Goes to a change: the camera comes close to it, from the direction it looks in.</summary>
+    public void SelectChange(int index)
+    {
+        if (Differences is not { } view || index < 0 || index >= view.Result.Changes.Count)
+        {
+            SelectedChange = -1;
+            return;
+        }
+
+        SelectedChange = index;
+        if (SelectedChangeBounds is { } bounds && _panes.Length > 0)
+        {
+            // Not so close that nothing around it says where on the model it is.
+            var whole = SceneBounds().Size.Length();
+            var room = new Vector3(MathF.Max(bounds.Size.Length() * 0.25f, whole * 0.02f));
+            SharedCamera = OrbitCamera.Framing(new BoundingBox(bounds.Min - room, bounds.Max + room), _panes[0].Aspect, SharedCamera.Forward);
+        }
+    }
+
+    /// <summary>Goes to the next change or the one before, around the end of the list.</summary>
+    public void StepChange(int delta)
+    {
+        if (Differences is { Result.Changes.Count: > 0 and var count })
+        {
+            SelectChange(SelectedChange < 0 ? (delta > 0 ? 0 : count - 1) : (((SelectedChange + delta) % count) + count) % count);
+        }
+    }
+
+    private ((LoadedModel Model, MeshData Mesh) Before, (LoadedModel Model, MeshData Mesh) After)? ComparedMeshes() =>
+        Pair is var (first, second) &&
+        Shown(first) is { IsLoaded: true, Mesh: { TriangleCount: > 0 } a } before &&
+        Shown(second) is { IsLoaded: true, Mesh: { TriangleCount: > 0 } b } after &&
+        !ReferenceEquals(a, b)
+            ? ((before, a), (after, b))
+            : null;
+
+    private static BoundingBox Moved(BoundingBox bounds, Vector3 offset) => new(bounds.Min + offset, bounds.Max + offset);
 
     // ------------------------------------------------------------------ cut plane
 
@@ -832,7 +846,7 @@ public sealed class Workspace : IDisposable
     public CutView? CutResult(int index)
     {
         if (!_cutEnabled || Shown(index) is not { IsLoaded: true, Mesh: { } mesh } ||
-            !_cuts.TryGetValue(mesh, out var job) || job.Settings != _cut || job.Result is null)
+            !_cuts.TryGetValue(mesh, out var job) || job.Plane != CutPlane(Shown(index)!) || job.Result is null)
         {
             return null;
         }
@@ -848,7 +862,7 @@ public sealed class Workspace : IDisposable
             return string.Empty;
         }
 
-        if (!_cuts.TryGetValue(mesh, out var job) || job.Settings != _cut)
+        if (!_cuts.TryGetValue(mesh, out var job) || job.Plane != CutPlane(Shown(index)!))
         {
             return "Previewing cut…";
         }
@@ -856,9 +870,30 @@ public sealed class Workspace : IDisposable
         return job.Text;
     }
 
-    /// <summary>The plane for a model, in the model's own coordinates, with the kept half positive.</summary>
-    public Plane CutPlane(LoadedModel model) =>
-        _cut.For(model.Mesh?.Bounds ?? BoundingBox.Empty);
+    /// <summary>
+    /// The model whose size and middle the cutting plane goes by when all share a pane:
+    /// the first of the pair compared, otherwise the active one.
+    /// </summary>
+    public int CutReference => View is CompareMode.Differences or CompareMode.Swipe ? _before : Active;
+
+    /// <summary>
+    /// The plane for a model, in the model's own coordinates, with the kept half positive.
+    /// In panes of their own every model is cut in the same place relative to its own
+    /// middle; on top of each other all are cut by one plane.
+    /// </summary>
+    public Plane CutPlane(LoadedModel model)
+    {
+        if (!IsSinglePane || Shown(CutReference) is not { Mesh: { } reference } first || ReferenceEquals(first, model))
+        {
+            return _cut.For(model.Mesh?.Bounds ?? BoundingBox.Empty);
+        }
+
+        var plane = _cut.For(reference.Bounds);
+        return plane with { D = plane.D + Vector3.Dot(plane.Normal, Offset(model) - Offset(first)) };
+    }
+
+    /// <summary>The models or their places changed, and with them where they are cut.</summary>
+    private void PlaceCuts() => ScheduleCuts(TimeSpan.Zero);
 
     private void ScheduleCuts(TimeSpan delay)
     {
@@ -896,6 +931,7 @@ public sealed class Workspace : IDisposable
         foreach (var (_, model) in LoadedModels())
         {
             var mesh = model.Mesh!;
+            var plane = CutPlane(model);
             if (mesh.TriangleCount == 0)
             {
                 continue; // a toolpath: the renderer's clipping is the cut
@@ -903,7 +939,7 @@ public sealed class Workspace : IDisposable
 
             if (_cuts.TryGetValue(mesh, out var existing))
             {
-                if (existing.Settings == _cut)
+                if (existing.Plane == plane)
                 {
                     continue;
                 }
@@ -912,7 +948,7 @@ public sealed class Workspace : IDisposable
                 existing.Gpu?.Dispose();
             }
 
-            var job = new CutJob(_cut, new CancellationTokenSource());
+            var job = new CutJob(plane, new CancellationTokenSource());
             _cuts[mesh] = job;
             _ = RunCutAsync(mesh, job);
         }
@@ -921,14 +957,13 @@ public sealed class Workspace : IDisposable
     private async Task RunCutAsync(MeshData mesh, CutJob job)
     {
         var token = job.Cancellation.Token;
-        var plane = job.Settings.For(mesh.Bounds);
         var prepare = _prepareMesh;
         try
         {
             var stopwatch = Stopwatch.StartNew();
             var (result, gpu) = await Task.Run(() =>
             {
-                var cut = MeshPlaneCutter.CutAndCap(mesh, plane, token);
+                var cut = MeshPlaneCutter.CutAndCap(mesh, job.Plane, token);
                 token.ThrowIfCancellationRequested();
                 return (cut, cut.Mesh.TriangleCount > 0 ? prepare?.Invoke(cut.Mesh, token) : null);
             }, token);
@@ -999,7 +1034,7 @@ public sealed class Workspace : IDisposable
         }
     }
 
-    /// <summary>Forgets cuts and deviations of models that are no longer shown.</summary>
+    /// <summary>Forgets cuts and comparisons of models that are no longer shown.</summary>
     private void PruneJobs()
     {
         var shown = new HashSet<MeshData>(_shown.Concat(_requested).Where(m => m?.Mesh is not null).Select(m => m!.Mesh!), ReferenceEqualityComparer.Instance);
@@ -1013,14 +1048,7 @@ public sealed class Workspace : IDisposable
             }
         }
 
-        foreach (var (key, job) in _deviations.ToList())
-        {
-            if (!shown.Contains(key.Model) || !shown.Contains(key.Reference))
-            {
-                job.View?.Gpu?.Dispose();
-                _deviations.Remove(key);
-            }
-        }
+        _comparison.Keep(shown);
     }
 
     public void Dispose()
@@ -1033,18 +1061,12 @@ public sealed class Workspace : IDisposable
         _disposed = true;
         _cache.Completed -= OnModelCompleted;
         CancelCuts(dispose: true);
-        _deviationCancellation.Cancel();
-        foreach (var job in _deviations.Values)
-        {
-            job.View?.Gpu?.Dispose();
-        }
-
-        _deviations.Clear();
+        _comparison.Dispose();
     }
 
-    private sealed class CutJob(CutPlaneSettings settings, CancellationTokenSource cancellation)
+    private sealed class CutJob(Plane plane, CancellationTokenSource cancellation)
     {
-        public CutPlaneSettings Settings { get; } = settings;
+        public Plane Plane { get; } = plane;
 
         public CancellationTokenSource Cancellation { get; } = cancellation;
 
@@ -1053,27 +1075,5 @@ public sealed class Workspace : IDisposable
         public IDisposable? Gpu { get; set; }
 
         public string Text { get; set; } = "Building solid cut…";
-    }
-
-    /// <summary>One direction of a comparison; its <see cref="Reverse"/> is the other, filled by the same run.</summary>
-    private sealed class DeviationJob
-    {
-        public DeviationJob()
-        {
-            Reverse = new DeviationJob(this);
-        }
-
-        private DeviationJob(DeviationJob reverse)
-        {
-            Reverse = reverse;
-        }
-
-        public DeviationJob Reverse { get; }
-
-        public DeviationView? View { get; set; }
-
-        public string? Error { get; set; }
-
-        public bool Running { get; set; }
     }
 }

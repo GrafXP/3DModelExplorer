@@ -108,14 +108,23 @@ public class LoadProgressTests
         reporter.Report(0.2f);
         reporter.Report(float.NaN);
         Assert.Equal(0.3f, models[0].Progress);
-        Assert.Equal(0, announced);
+        if (models[0].LoadingFor < ModelCache.ProgressDelay)
+        {
+            Assert.Equal(0, announced); // unless the computer was too busy to get here in time
+        }
 
         await UiThread.Until(() => models[0].LoadingFor > ModelCache.ProgressDelay + TimeSpan.FromMilliseconds(50));
+        var before = announced;
         reporter.Report(0.4f);
-        reporter.Report(0.41f); // too soon after the last to be worth another frame
+        Assert.Equal(before + 1, announced);
+        for (var i = 1; i <= 1000; i++)
+        {
+            reporter.Report(0.4f + (i / 10_000f)); // far more often than is worth a frame each
+        }
+
+        Assert.InRange(announced, before + 1, before + 100);
         reporter.Report(7);
         Assert.Equal(1, models[0].Progress);
-        Assert.Equal(1, announced);
 
         step.Release(2);
         await UiThread.Until(() => models.All(model => model.IsLoaded));

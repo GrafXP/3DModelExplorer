@@ -110,64 +110,10 @@ public class WorkspaceTests
         var model = workspace.Shown(0)!;
 
         Assert.Equal(Vector3.Zero, workspace.Offset(model));
-        workspace.AlignCenters = true;
+        workspace.Align = ModelAlign.Centers;
 
         Assert.Equal(new Vector3(-105), workspace.Offset(model));
         Assert.Equal(Vector3.Zero, workspace.Bounds(model).Center);
-    });
-
-    [Fact]
-    public void DeviationMeasuresEveryModelAgainstTheActiveOne() => UiThread.Run(async () =>
-    {
-        var (loader, cache, workspace) = Create();
-        using var _ = cache;
-        using var __ = workspace;
-        loader.Add("flat.stl", TestMeshes.Square(10));
-        loader.Add("raised.stl", TestMeshes.Square(10, z: 1));
-        loader.Add("higher.stl", TestMeshes.Square(10, z: 3));
-        await ShowLoaded(workspace, "flat.stl", "raised.stl");
-
-        workspace.Mode = CompareMode.Deviation;
-        await UiThread.Until(() => workspace.Deviation(1) is not null);
-
-        Assert.Equal(1, workspace.Deviation(1)!.Distances.MaxDistance, 4);
-        // With two models the reference is coloured too, by its distance from the other.
-        Assert.Equal(1, workspace.Deviation(0)!.Distances.MaxDistance, 4);
-        Assert.StartsWith("Reference", workspace.DeviationText(0));
-
-        // A third: each is measured against the reference, which stays neutral.
-        await ShowLoaded(workspace, "flat.stl", "raised.stl", "higher.stl");
-        await UiThread.Until(() => workspace.Deviation(2) is not null);
-        Assert.Null(workspace.Deviation(0));
-        Assert.Equal(3, workspace.Deviation(2)!.Distances.MaxDistance, 4);
-        Assert.Equal(3, workspace.DeviationMaximum, 4);
-
-        // Another reference: distances are measured from it. Flat against higher is
-        // there at once, the other direction of a pair already measured.
-        workspace.Active = 2;
-        Assert.NotNull(workspace.Deviation(0));
-        await UiThread.Until(() => workspace.Deviation(1) is not null);
-        Assert.Equal(3, workspace.Deviation(0)!.Distances.MaxDistance, 4);
-        Assert.Equal(2, workspace.Deviation(1)!.Distances.MaxDistance, 4);
-    });
-
-    [Fact]
-    public void LeavingTheDeviationViewCancelsItsWork() => UiThread.Run(async () =>
-    {
-        var (loader, cache, workspace) = Create();
-        using var _ = cache;
-        using var __ = workspace;
-        loader.Add("a.stl", TestMeshes.Cube(0, 10));
-        loader.Add("b.stl", TestMeshes.Cube(0, 11));
-        await ShowLoaded(workspace, "a.stl", "b.stl");
-
-        workspace.Mode = CompareMode.Deviation;
-        workspace.Mode = CompareMode.Separate;
-        await Task.Delay(200);
-
-        Assert.False(workspace.IsComputingDeviation);
-        Assert.Null(workspace.Deviation(1));
-        Assert.Equal(string.Empty, workspace.DeviationText(1));
     });
 
     [Fact]

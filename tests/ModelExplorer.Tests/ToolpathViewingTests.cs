@@ -63,7 +63,7 @@ public class ToolpathViewingTests
     });
 
     [Fact]
-    public void CutsAndDeviationsSkipPrintsAndSaySo() => UiThread.Run(async () =>
+    public void CutsAndDifferencesSkipPrintsAndSaySo() => UiThread.Run(async () =>
     {
         var (loader, cache, workspace) = Create();
         using var _ = cache;
@@ -77,13 +77,25 @@ public class ToolpathViewingTests
         Assert.Null(workspace.CutResult(0));
         Assert.Equal(string.Empty, workspace.CutText(0));
 
-        workspace.Mode = CompareMode.Deviation;
-        Assert.False(workspace.IsComputingDeviation);
-        Assert.Contains("no surface", workspace.DeviationText(0));
-        Assert.Contains("reference is G-code", workspace.DeviationText(1));
-        workspace.Active = 1;
-        Assert.Contains("no surface", workspace.DeviationText(0));
-        Assert.Equal("Reference", workspace.DeviationText(1));
+        workspace.Mode = CompareMode.Differences;
+        Assert.Null(workspace.Differences);
+        Assert.Contains("no surface", workspace.DifferencesText());
+    });
+
+    [Fact]
+    public void APrintIsPutOnTheSpotOfWhatItIsComparedWith() => UiThread.Run(async () =>
+    {
+        var (loader, cache, workspace) = Create();
+        using var _ = cache;
+        using var __ = workspace;
+        loader.Add("a.gcode", Print(5));
+        loader.Add("b.gcode", Print(10, x: 20, y: 30));
+        await ShowLoaded(workspace, "a.gcode", "b.gcode");
+
+        workspace.Align = ModelAlign.BestMatch;
+        Assert.Equal(Vector3.Zero, workspace.Offset(workspace.Shown(0)!));
+        Assert.True(Vector3.Distance(new(80, 70, 0), workspace.Offset(workspace.Shown(1)!)) < 0.01f);
+        Assert.Equal(5 * 40 * 0.1, workspace.Shown(0)!.Measures!.PathLength!.Value / 10, 0.1);
     });
 
     [Fact]
@@ -145,7 +157,7 @@ public class ToolpathViewingTests
         Assert.Equal(1005, Center(2).X, 0.1f);
         Assert.Equal(new Vector3(25, 25, 20), Center(3));
 
-        workspace.AlignCenters = true;
+        workspace.Align = ModelAlign.Centers;
         Assert.Equal(0, Center(0).X, 0.1f);
     });
 

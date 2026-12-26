@@ -10,6 +10,7 @@ using ModelExplorer.Core.Library;
 using ModelExplorer.Core.Models;
 using ModelExplorer.Core.Viewing;
 using ModelExplorer.Geometry;
+using ModelExplorer.Geometry.Compare;
 using ModelExplorer.Indexing;
 using Windows.Win32;
 using Windows.Win32.Foundation;
@@ -48,6 +49,7 @@ internal sealed unsafe partial class MainWindow
     private const uint WM_APP_TEST_MOUSE = PInvoke.WM_APP + 20;
     private const nuint NoticeTimerId = 1;
     private const nuint LoadingTimerId = 2;
+    private const nuint BlinkTimerId = 3;
 
     private static MainWindow? s_instance;
 
@@ -100,7 +102,7 @@ internal sealed unsafe partial class MainWindow
         _startupFiles = [.. files];
         _cache = new ModelCache((path, token, progress) => _loaders.Load(path, token, progress), PrepareMesh, ModelCache.DefaultBudget, Math.Clamp(Environment.ProcessorCount / 2, 2, 4));
         _cache.Progressed += _ => Post(WM_APP_RUN);
-        _workspace = new Workspace(_cache, PrepareMesh, PrepareDistances);
+        _workspace = new Workspace(_cache, PrepareMesh, PrepareDifferences);
         _library = new ModelLibrary(_loaders.Formats, ModelIndexStore.DefaultPath);
         ApplySettings();
     }
@@ -392,10 +394,10 @@ internal sealed unsafe partial class MainWindow
         return mesh.Toolpath is { } toolpath ? GpuToolpath.Create(gpu.Device, toolpath) : GpuMesh.Create(gpu.Device, mesh, token);
     }
 
-    private IDisposable? PrepareDistances(float[] distances)
+    private IDisposable? PrepareDifferences(ComparedSurface before, ComparedSurface after, ModelDifferences differences)
     {
         _deviceReady.Wait();
-        return _device is { } gpu && distances.Length > 0 ? GpuDistances.Create(gpu.Device, distances) : null;
+        return _device is { } gpu ? GpuDifferences.Create(gpu.Device, before, after, differences) : null;
     }
 
     // ------------------------------------------------------------------ frames
@@ -429,7 +431,13 @@ internal sealed unsafe partial class MainWindow
         }
 
         _ui!.NewFrame();
+        var wasBlinking = _blinking;
         DrawUi();
+        _blinking = _autoBlink && _workspace.View == CompareMode.Blink;
+        if (_blinking && !wasBlinking)
+        {
+            PInvoke.SetTimer(_hwnd, BlinkTimerId, BlinkMilliseconds, null);
+        }
 
         gpu.BeginScene(SceneRenderer.Background);
         RenderPanes();
@@ -459,6 +467,11 @@ internal sealed unsafe partial class MainWindow
     }
 
     private Action? _deferred;
+
+    /// <summary>Slow enough to see each model, fast enough to remember the last.</summary>
+    private const uint BlinkMilliseconds = 700;
+
+    private bool _blinking;
 
     // ------------------------------------------------------------------ messages
 
@@ -607,9 +620,15 @@ internal sealed unsafe partial class MainWindow
             }
 
             case PInvoke.WM_TIMER:
-                if (wParam.Value is NoticeTimerId or LoadingTimerId)
+                if (wParam.Value is NoticeTimerId or LoadingTimerId or BlinkTimerId)
                 {
                     PInvoke.KillTimer(hwnd, wParam.Value);
+                    if (wParam.Value == BlinkTimerId && _autoBlink && _workspace.View == CompareMode.Blink)
+                    {
+                        Blink();
+                        PInvoke.SetTimer(hwnd, BlinkTimerId, BlinkMilliseconds, null);
+                    }
+
                     Invalidate();
                 }
 
