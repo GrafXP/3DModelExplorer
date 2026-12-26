@@ -592,6 +592,10 @@ internal sealed unsafe class SceneRenderer : IDisposable
         D3D11_RASTERIZER_DESC desc = default;
         desc.FillMode = fill;
         desc.CullMode = D3D11_CULL_MODE.D3D11_CULL_NONE;
+
+        // Model files wind triangles counter-clockwise seen from outside; Direct3D's
+        // default is the opposite, and the shaders would light every model inside out.
+        desc.FrontCounterClockwise = true;
         desc.DepthClipEnable = true;
         desc.ScissorEnable = true;
         desc.MultisampleEnable = true;

@@ -22,6 +22,10 @@ All notable changes to 3D Model Explorer are documented here. The project follow
 - Keyboard navigation through the results, a click on the axis triad to look along an axis, and a key overview (F1).
 - Ctrl+drop adds files to what is shown; a dropped folder is added to the library.
 
+### Fixed
+
+- Models were lit from the wrong side: the renderer took outward faces for inward ones, so the lights above a model lit its underside. The preview while dragging the cutting plane showed whole models in the colour of the cut for the same reason.
+
 ## [1.0.0] - 2026-08-09
 
 ### Added
